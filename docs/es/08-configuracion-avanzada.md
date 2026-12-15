@@ -1,49 +1,51 @@
 # Configuración avanzada
 
-La configuración normal del plugin es mínima: agregarlo al `tui.json` de OpenCode. Esta página documenta opciones avanzadas para desarrollo, diagnóstico, debugging y runtime file-based.
+La configuración normal del plugin es mínima: agregarlo al `cli.json` de OpenCode 2. Esta página documenta opciones avanzadas para desarrollo, diagnóstico, debugging y runtime file-based.
 
 Si solo querés usar el plugin, probablemente no necesitás tocar nada de esto.
 
 ## Configuración TUI básica
 
-Archivo usual:
+Archivo usual (OpenCode 2):
 
 ```txt
-~/.config/opencode/tui.json
+~/.config/opencode/cli.json
 ```
 
 Contenido mínimo:
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["opencode-subagent-statusline"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["opencode-subagent-statusline"]
 }
 ```
 
-Para desarrollo local:
+Para desarrollo local (directorio con un wrapper `tui.js` que re-exporta `dist/tui.js`):
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["/absolute/path/to/sub-agent-statusline/dist/tui.js"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["/tmp/subagent-monitor-dev"]
 }
 ```
 
+> **OpenCode 1.x (legacy):** OpenCode 1 usa `~/.config/opencode/tui.json` con `"plugin"` (en singular) fijado a `opencode-subagent-statusline@1.3.1` (rama `v1`). En OpenCode 2, las entradas en `tui.json` no se usan.
+
 ## Variables de entorno
 
-| Variable                                        | Uso                                                 | Cuándo tocarla                         |
-| ----------------------------------------------- | --------------------------------------------------- | -------------------------------------- |
-| `OPENCODE_SUBAGENT_STATUSLINE_STATE`            | Sobrescribe la ruta de `state.json`.                | Tests, debugging o runtime custom.     |
-| `OPENCODE_SUBAGENT_STATUSLINE_INSTANCE`         | Define el nombre de instancia para rutas de estado. | Evitar colisiones entre procesos.      |
-| `OPENCODE_SUBAGENT_STATUSLINE_PRESERVE_STATE=1` | Evita limpiar estado al iniciar el runtime plugin.  | Debug de persistencia.                 |
-| `OPENCODE_SUBAGENT_STATUSLINE_COLOR=0`          | Desactiva ANSI colors en render textual.            | Logs o terminales sin color.           |
-| `NO_COLOR=1`                                    | Desactiva color ANSI de forma estándar.             | Entornos CI/logs.                      |
-| `OPENCODE_SUBAGENT_STATUSLINE_DEBUG_EVENTS`     | Activa log JSONL de eventos TUI.                    | Investigar payloads de OpenCode.       |
-| `OPENCODE_SUBAGENT_STATUSLINE_OPENCODE_DB`      | Sobrescribe ruta a la DB SQLite de OpenCode.        | Debug de tokens/contexto.              |
+| Variable                                        | Uso                                                   | Cuándo tocarla                        |
+| ----------------------------------------------- | ----------------------------------------------------- | ------------------------------------- |
+| `OPENCODE_SUBAGENT_STATUSLINE_STATE`            | Sobrescribe la ruta de `state.json`.                  | Tests, debugging o runtime custom.    |
+| `OPENCODE_SUBAGENT_STATUSLINE_INSTANCE`         | Define el nombre de instancia para rutas de estado. | Evitar colisiones entre procesos.     |
+| `OPENCODE_SUBAGENT_STATUSLINE_PRESERVE_STATE=1` | Evita limpiar estado al iniciar el runtime plugin.  | Debug de persistencia.                |
+| `OPENCODE_SUBAGENT_STATUSLINE_COLOR=0`          | Desactiva ANSI colors en render textual.            | Logs o terminales sin color.          |
+| `NO_COLOR=1`                                    | Desactiva color ANSI de forma estándar.             | Entornos CI/logs.                     |
+| `OPENCODE_SUBAGENT_STATUSLINE_DEBUG_EVENTS`     | Activa log JSONL de eventos TUI.                    | Investigar payloads de OpenCode.      |
+| `OPENCODE_SUBAGENT_STATUSLINE_OPENCODE_DB`      | Sobrescribe ruta a la DB SQLite de OpenCode.        | Debug de tokens/contexto.             |
 | `OPENCODE_SUBAGENT_STATUSLINE_STALE_RUNNING_MS` | Cambia umbral para stale-running.                   | Diagnóstico de filas `running` viejas. |
-| `XDG_RUNTIME_DIR`                               | Base por defecto para estado runtime.               | Entornos Linux/custom.                 |
-| `XDG_DATA_HOME`                                 | Base para ubicar datos de OpenCode.                 | Entornos con rutas no estándar.        |
+| `XDG_RUNTIME_DIR`                               | Base por defecto para estado runtime.               | Entornos Linux/custom.                |
+| `XDG_DATA_HOME`                                 | Base para ubicar datos de OpenCode.                 | Entornos con rutas no estándar.       |
 
 ## Rutas de estado
 
@@ -244,7 +246,7 @@ Buscá errores de:
 
 El paquete declara peers relacionados con OpenCode/OpenTUI/Solid:
 
-- `@opencode-ai/plugin`
+- `@opencode/plugin`
 - `@opentui/core`
 - `@opentui/solid`
 - `solid-js`
@@ -284,8 +286,8 @@ Cuando algo no funciona:
 
 1. Confirmá que OpenCode carga el plugin correcto.
 2. Revisá logs de OpenCode.
-3. Si usás ruta local, corré `pnpm build`.
-4. Confirmá que `tui.json` usa una ruta absoluta o el nombre del paquete.
+3. Si usás build local, corré `pnpm build`.
+4. Confirmá que `~/.config/opencode/cli.json` tiene `"opencode-subagent-statusline"` o tu directorio local de desarrollo (con un `tui.js` que re-exporte `dist/tui.js`) bajo `"plugins"`.
 5. Limpiá cache de paquetes si hay una versión vieja.
 6. Activá `OPENCODE_SUBAGENT_STATUSLINE_DEBUG_EVENTS` si necesitás ver payloads.
 7. Revisá `state.json` si estás probando el runtime plugin.
@@ -293,11 +295,11 @@ Cuando algo no funciona:
 
 ## Archivos relacionados
 
-| Archivo         | Qué mirar                                                |
-| --------------- | -------------------------------------------------------- |
-| `src/state.ts`  | Resolución de rutas, persistencia y variables de estado. |
-| `src/tui.tsx`   | Debug events, DB lookup, hydration, stale threshold.     |
-| `src/index.ts`  | Runtime plugin file-based.                               |
-| `src/render.ts` | Color y render textual.                                  |
-| `package.json`  | Exports, files publicados y peer dependencies.           |
-| `README.md`     | Instalación y troubleshooting básico.                    |
+| Archivo        | Qué mirar                                                 |
+| -------------- | --------------------------------------------------------- |
+| `src/state.ts` | Resolución de rutas, persistencia y variables de estado. |
+| `src/v2/tui.tsx` | Plugin TUI de OpenCode 2, slots, keymaps y preferencias. |
+| `src/index.ts` | Runtime plugin file-based.                               |
+| `src/render.ts`| Color y render textual.                                  |
+| `package.json` | Exports, files publicados y peer dependencies.           |
+| `README.md`    | Instalación y troubleshooting básico.                    |

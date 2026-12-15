@@ -10,7 +10,7 @@ La regla práctica:
 
 Según `CONTRIBUTING.md`, el proyecto espera:
 
-- Node.js 20+
+- Node.js 22.13+
 - pnpm 9+
 
 Nota: el CI de PR usa pnpm 10, mientras que la documentación de contribución pide pnpm 9+. Para desarrollo normal, usá pnpm 9+ y respetá el lockfile.
@@ -20,20 +20,20 @@ Nota: el CI de PR usa pnpm 10, mientras que la documentación de contribución p
 Desde la raíz del repo:
 
 ```sh
-pnpm install
+pnpm install --ignore-scripts
 ```
 
 ## Comandos principales
 
-| Comando               | Para qué sirve                           |
-| --------------------- | ---------------------------------------- |
-| `pnpm build`          | Compila el paquete con `tsup`.           |
-| `pnpm dev`            | Corre `tsup --watch`.                    |
-| `pnpm typecheck`      | Ejecuta TypeScript sin emitir archivos.  |
-| `pnpm test`           | Corre la suite Vitest una vez.           |
-| `pnpm test:watch`     | Corre Vitest en modo watch.              |
-| `pnpm test:coverage`  | Genera cobertura con V8.                 |
-| `pnpm pack --dry-run` | Simula el paquete npm que se publicaría. |
+| Comando               | Para qué sirve                          |
+| --------------------- | --------------------------------------- |
+| `pnpm build`          | Compila el paquete con `tsup`.          |
+| `pnpm dev`            | Corre `tsup --watch`.                   |
+| `pnpm typecheck`      | Ejecuta TypeScript sin emitir archivos. |
+| `pnpm test`           | Corre la suite Vitest una vez.          |
+| `pnpm test:watch`     | Corre Vitest en modo watch.             |
+| `pnpm test:coverage`  | Genera cobertura con V8.                |
+| `pnpm pack --dry-run` | Simula el paquete npm que se publicaría.|
 
 Checklist recomendado antes de abrir PR:
 
@@ -51,12 +51,13 @@ pnpm pack --dry-run
 
 ## Build
 
-El build usa `tsup.config.ts` y genera dos salidas principales:
+El build usa `tsup.config.ts` y genera las salidas para OpenCode 2 (`src/v2/`) y el runtime experimental (`src/index.ts`):
 
-| Fuente         | Salida                  | Uso                        |
-| -------------- | ----------------------- | -------------------------- |
-| `src/tui.tsx`  | `dist/tui.js` + tipos   | Plugin TUI principal.      |
-| `src/index.ts` | `dist/index.js` + tipos | Runtime plugin file-based. |
+| Fuente                            | Salida                   | Uso                            |
+| --------------------------------- | ------------------------ | ------------------------------ |
+| `src/v2/index.ts` (`src/v2/tui.tsx`) | `dist/tui.js` + tipos | Plugin TUI principal (OpenCode 2). |
+| `src/v2/server.ts`                | `dist/server.js` + tipos | Stub de servidor (OpenCode 2). |
+| `src/index.ts`                    | `dist/index.js` + tipos  | Runtime plugin file-based.     |
 
 El paquete publica estos entrypoints:
 
@@ -70,8 +71,8 @@ opencode-subagent-statusline/runtime
 
 Archivos relevantes:
 
-| Archivo              | Rol                                                                               |
-| -------------------- | --------------------------------------------------------------------------------- |
+| Archivo              | Rol                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------- |
 | `tsconfig.json`      | Config base del source. Usa NodeNext, ES2022, strict y JSX para `@opentui/solid`. |
 | `tsconfig.test.json` | Config para tests, Vitest y archivos de setup.                                    |
 | `tsup.config.ts`     | Config de build para runtime y TUI.                                               |
@@ -89,17 +90,20 @@ La UI visual completa se deja fuera de E2E profundo por ahora para evitar tests 
 
 ## Mapa de tests
 
-| Archivo                           | Qué valida                                                                              |
-| --------------------------------- | --------------------------------------------------------------------------------------- |
-| `src/events.test.ts`              | Parsing de eventos, extracción de IDs, correlación y tolerancia a payloads malformados. |
-| `src/state.test.ts`               | Estado, contadores, transiciones, poda, persistencia y normalización.                   |
-| `src/render.test.ts`              | Render textual, collapse, visibilidad, duración, tokens y color/no-color.               |
-| `src/reconcile.test.ts`           | Normalización de estados, stale-running, backoff y fail-closed.                         |
-| `src/text-width.test.ts`          | Ancho de columnas para texto CJK/full-width, marcas combinantes y truncado.              |
-| `src/tui.test.ts`                 | Registro de comandos, keybinding `Alt+B` y fallback legacy.                             |
-| `test/index.integration.test.ts`  | Plugin runtime, `state.json`, `status.txt`, preserve-state y errores de filesystem.     |
-| `test/helpers/runtime-harness.ts` | Helpers para temp dirs, fixtures, env vars y fake time.                                 |
-| `test/setup.ts`                   | Limpieza global de timers, mocks, env vars y temp dirs.                                 |
+| Archivo                          | Qué valida                                                                          |
+| -------------------------------- | ----------------------------------------------------------------------------------- |
+| `src/events.test.ts`             | Parsing de eventos, extracción de IDs, correlación y tolerancia a payloads malformados. |
+| `src/state.test.ts`              | Estado, contadores, transiciones, poda, persistencia y normalización.               |
+| `src/render.test.ts`             | Render textual, collapse, visibilidad, duración, tokens y color/no-color.           |
+| `src/reconcile.test.ts`          | Normalización de estados, stale-running, backoff y fail-closed.                     |
+| `src/text-width.test.ts`         | Ancho de columnas para texto CJK/full-width, marcas combinantes y truncado.         |
+| `src/v2/tui.test.ts`             | Registro del plugin TUI OpenCode 2, keymaps, slots y preferencias.                  |
+| `src/v2/reconcile.test.ts`       | Reconciliación de estados en OpenCode 2 y subagentes reanudados.                    |
+| `src/v2/format.test.ts`          | Formateo, duraciones y etiquetas en OpenCode 2.                                     |
+| `src/v2/peer-range.test.ts`      | Compatibilidad de rangos de peer dependencies para OpenCode 2.                      |
+| `test/index.integration.test.ts` | Plugin runtime, `state.json`, `status.txt`, preserve-state y errores de filesystem. |
+| `test/helpers/runtime-harness.ts`| Helpers para temp dirs, fixtures, env vars y fake time.                             |
+| `test/setup.ts`                  | Limpieza global de timers, mocks, env vars y temp dirs.                             |
 
 ## Coverage
 
@@ -110,15 +114,15 @@ coverage: {
   provider: "v8",
   reporter: ["text", "lcov"],
   include: ["src/**/*.ts"],
-  exclude: ["src/**/*.test.ts", "src/tui.tsx"],
+  exclude: ["src/**/*.test.ts", "src/v2/tui.tsx"],
 }
 ```
 
 Punto importante:
 
-> `src/tui.tsx` está excluido de coverage. No digas que la TUI visual completa está cubierta por tests automáticos.
+> `src/v2/tui.tsx` está excluido de coverage. No digas que la TUI visual completa está cubierta por tests automáticos.
 
-La cobertura actual se enfoca en módulos `.ts` determinísticos: eventos, estado, render, reconcile, helpers de ancho textual, comandos y runtime.
+La cobertura actual se enfoca en módulos `.ts` determinísticos: eventos, estado, render, reconcile, helpers de ancho textual, helpers v2 y runtime.
 
 ## Patrón Arrange / Act / Assert
 
@@ -161,11 +165,11 @@ expect(output).toMatchSnapshot();
 
 1. Identificá el comportamiento a proteger.
 2. Elegí el archivo co-localizado:
+   - `src/v2/reconcile.test.ts`, `src/v2/format.test.ts`, `src/v2/selection.test.ts`, `src/v2/tui.test.ts`
    - `src/events.test.ts`
    - `src/state.test.ts`
    - `src/render.test.ts`
    - `src/reconcile.test.ts`
-   - `src/tui.test.ts`
 3. Armá inputs mínimos.
 4. Ejecutá la función pública o helper bajo test.
 5. Afirmá comportamiento visible, no detalles accidentales.
@@ -209,14 +213,14 @@ it("writes runtime output after an event", async () => {
 
 Helpers útiles:
 
-| Helper                   | Uso                                                 |
-| ------------------------ | --------------------------------------------------- |
-| `createRuntimeHarness()` | Crea temp dir y configura estado aislado.           |
-| `readJsonFixture(name)`  | Lee fixtures de `test/fixtures/events/<name>.json`. |
-| `readRuntimeState(path)` | Lee `state.json`.                                   |
-| `readStatusText(path)`   | Lee `status.txt`.                                   |
-| `pathExists(path)`       | Verifica existencia sin throw.                      |
-| `useFrozenTime(iso)`     | Congela tiempo con fake timers.                     |
+| Helper                    | Uso                                                  |
+| ------------------------- | ---------------------------------------------------- |
+| `createRuntimeHarness()`  | Crea temp dir y configura estado aislado.           |
+| `readJsonFixture(name)`   | Lee fixtures de `test/fixtures/events/<name>.json`. |
+| `readRuntimeState(path)`  | Lee `state.json`.                                   |
+| `readStatusText(path)`    | Lee `status.txt`.                                   |
+| `pathExists(path)`        | Verifica existencia sin throw.                      |
+| `useFrozenTime(iso)`      | Congela tiempo con fake timers.                     |
 
 ## Fixtures
 
@@ -256,37 +260,40 @@ No agregues todavía automatización profunda para:
 
 - snapshots visuales completos de OpenTUI;
 - navegación host-driven completa dentro de OpenCode;
-- E2E amplio de `src/tui.tsx`.
+- E2E amplio de `src/v2/tui.tsx`.
 
 Para cambios de UI real, preferí:
 
 1. tests unitarios para lógica extraíble;
-2. tests de comandos si cambia keybinding/registro;
+2. tests de comandos/keymaps si cambia keybinding/registro;
 3. smoke test manual en OpenCode.
 
 ## Smoke test manual TUI
 
-Cuando tocás `src/tui.tsx`, `src/render.ts` o comportamiento visible:
+Cuando tocás `src/v2/tui.tsx`, `src/v2/format.ts` o comportamiento visible en OpenCode 2:
 
-1. Compilá:
+1. Compilá y creá un directorio local de desarrollo que re-exporte `dist/tui.js` (OpenCode 2 resuelve `<directorio>/tui`):
 
    ```sh
    pnpm build
+   mkdir -p /tmp/subagent-monitor-dev
+   echo 'export { default } from "/absolute/path/to/sub-agent-statusline/dist/tui.js";' \
+     > /tmp/subagent-monitor-dev/tui.js
    ```
 
-2. Configurá OpenCode con ruta absoluta:
+2. Configurá OpenCode 2 en `~/.config/opencode/cli.json`:
 
    ```json
    {
-     "$schema": "https://opencode.ai/tui.json",
-     "plugin": ["/absolute/path/to/sub-agent-statusline/dist/tui.js"]
+     "$schema": "https://opencode.ai/v2/cli.json",
+     "plugins": ["/tmp/subagent-monitor-dev"]
    }
    ```
 
 3. Reiniciá OpenCode.
 4. Ejecutá una delegación/subagente.
 5. Verificá sidebar, estados y duración.
-6. Probá `Alt+B`, `j/k`, flechas, `Enter` y `Esc`.
+6. Probá `<leader>z`, `j`/`k`, `h`/`l`, `c`, `Enter` y `Esc`.
 7. Si hay tokens/contexto, confirmá que se muestran sin romper la fila.
 8. Revisá logs si el plugin no carga.
 
@@ -302,9 +309,9 @@ pnpm typecheck
 pnpm test
 ```
 
-No corre `pnpm build` ni `pnpm pack --dry-run`.
+Además ejecuta auditoría de dependencias de producción, `pnpm pack --dry-run` y verificaciones limpias de instalación del tarball contra rangos peer de OpenCode 2.
 
-Por eso, si tu cambio toca build, package exports, assets publicados o `package.json.files`, corré esos comandos manualmente.
+Si tu cambio toca build, package exports, assets publicados o `package.json.files`, corré `pnpm build` y `pnpm pack --dry-run` localmente también.
 
 ## Buenas prácticas de contribución
 
@@ -326,11 +333,11 @@ docs: clarify local setup
 
 ## Checklist rápido por tipo de cambio
 
-| Cambio                | Validación mínima recomendada                |
-| --------------------- | -------------------------------------------- |
-| Solo docs             | Revisar links y formato Markdown.            |
-| Eventos/estado/render | `pnpm test`, tests focalizados.              |
-| TypeScript/API        | `pnpm typecheck`, `pnpm test`.               |
+| Cambio                | Validación mínima recomendada              |
+| --------------------- | ------------------------------------------ |
+| Solo docs             | Revisar links y formato Markdown.          |
+| Eventos/estado/render | `pnpm test`, tests focalizados.            |
+| TypeScript/API        | `pnpm typecheck`, `pnpm test`.             |
 | TUI visual            | `pnpm build`, smoke test manual en OpenCode. |
-| Packaging             | `pnpm build`, `pnpm pack --dry-run`.         |
-| CI/release            | Revisar workflows y documentar impacto.      |
+| Packaging             | `pnpm build`, `pnpm pack --dry-run`.       |
+| CI/release            | Revisar workflows y documentar impacto.    |
