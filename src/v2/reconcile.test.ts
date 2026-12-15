@@ -81,10 +81,50 @@ describe("deriveStatus", () => {
       expect(deriveStatus(session({ live: "idle" }), NOW)).toBe("unknown");
     });
 
-    it("keeps a recorded outcome over the live status", () => {
+    it("keeps a recorded outcome when the live status is idle", () => {
       expect(
         deriveStatus(session({ live: "idle", outcome: "succeeded" }), NOW),
       ).toBe("done");
+      expect(
+        deriveStatus(session({ live: "idle", outcome: "failed" }), NOW),
+      ).toBe("error");
+    });
+
+    // #122: a resumed child still carries its prior outcome while running again.
+    it("prefers live running over a prior succeeded outcome for a resumed child", () => {
+      expect(
+        deriveStatus(
+          session({
+            live: "running",
+            outcome: "succeeded",
+            time: { created: 0, updated: 100, idle: 100 },
+          }),
+          NOW,
+        ),
+      ).toBe("running");
+    });
+
+    it("prefers live running over a prior failed or interrupted outcome for a resumed child", () => {
+      expect(
+        deriveStatus(
+          session({
+            live: "running",
+            outcome: "failed",
+            time: { created: 0, updated: 100, idle: 100 },
+          }),
+          NOW,
+        ),
+      ).toBe("running");
+      expect(
+        deriveStatus(
+          session({
+            live: "running",
+            outcome: "interrupted",
+            time: { created: 0, updated: 100, idle: 100 },
+          }),
+          NOW,
+        ),
+      ).toBe("running");
     });
   });
 
@@ -102,6 +142,19 @@ describe("isBusy", () => {
   it("considers running sessions busy", () => {
     expect(isBusy(session(), NOW)).toBe(true);
     expect(isBusy(session({ live: "running" }), NOW)).toBe(true);
+  });
+
+  // #122: resumed children contribute to the active running count.
+  it("considers resumed sessions with a prior outcome busy while live running", () => {
+    expect(
+      isBusy(session({ live: "running", outcome: "succeeded" }), NOW),
+    ).toBe(true);
+    expect(
+      isBusy(session({ live: "running", outcome: "failed" }), NOW),
+    ).toBe(true);
+    expect(
+      isBusy(session({ live: "idle", outcome: "succeeded" }), NOW),
+    ).toBe(false);
   });
 
   // #109: stale is a guess, it must not inflate the footer running count.

@@ -7,10 +7,12 @@
  * the candidate cap used by the `./tui` entrypoint, ported from the V1
  * reconcile/render behavior.
  *
- * `outcome` is not always present (legacy rows, killed runs, older hosts), so
- * the host's live status (`context.data.session.status`) decides whether an
- * outcome-less child is still running. Time-based inference is only a fallback
- * for hosts that do not expose it.
+ * `outcome` is not always present (legacy rows, killed runs, older hosts), and
+ * a completed child can later be resumed while still carrying its previous
+ * `outcome`. The host's live status (`context.data.session.status`) therefore
+ * takes precedence when `running` and decides whether an outcome-less child is
+ * still running. Time-based inference is only a fallback for hosts that do not
+ * expose it.
  */
 
 export type V2Outcome = "succeeded" | "failed" | "interrupted";
@@ -62,8 +64,9 @@ export type SubagentStatus = "running" | "stale" | "done" | "error" | "unknown";
 export const STALE_RUNNING_MS = 10 * 60_000;
 
 /**
- * - a recorded outcome wins: `done` or `error`;
- * - live `running` is `running`, however long it has been quiet;
+ * - live `running` wins over any prior recorded outcome (a resumed child
+ *   session is actively running again), however long it has been quiet;
+ * - otherwise a recorded outcome decides: `done` or `error`;
  * - live `idle` (or a recorded `time.idle`) without outcome is a finished run
  *   whose result is unknown: `unknown`, never `stale`;
  * - with no live status at all, fall back to activity-based inference.
@@ -73,10 +76,10 @@ export function deriveStatus(
   now = Date.now(),
 ): SubagentStatus {
   if (!session) return "unknown";
+  if (session.live === "running") return "running";
   if (session.outcome) {
     return session.outcome === "succeeded" ? "done" : "error";
   }
-  if (session.live === "running") return "running";
   if (session.live === "idle" || session.time?.idle !== undefined) {
     return "unknown";
   }
