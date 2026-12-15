@@ -41,7 +41,7 @@ describe("formatDuration", () => {
     expect(formatDuration(4_143_000)).toBe("01:09:03");
   });
 
-  it("renders ~1h durations as HH:MM:SS", () => {
+  it("renders >=1h durations as HH:MM:SS", () => {
     expect(formatDuration(3_600_000)).toBe("01:00:00");
     expect(formatDuration(3_659_999)).toBe("01:00:59");
   });
@@ -104,6 +104,13 @@ describe("statusMarker", () => {
 
   it("marks a terminal child without outcome with the dash marker", () => {
     expect(statusMarker(session({ live: "idle" }))).toBe("[-]");
+  });
+
+  // #122: resumed child with a prior outcome displays as running.
+  it("marks a resumed child with a prior outcome as running", () => {
+    expect(
+      statusMarker(session({ live: "running", outcome: "succeeded" })),
+    ).toBe("[ ]");
   });
 });
 
@@ -184,6 +191,16 @@ describe("elapsedFor", () => {
       time: { created: 1_000, updated: 2_000 },
     });
     expect(elapsedFor(sessionRow, 10_000_000)).toBe("02:46:39");
+  });
+
+  // #122: resumed child with a prior outcome and time.idle must resume ticking.
+  it("keeps counting to now when a completed child is resumed and live running", () => {
+    const sessionRow = session({
+      live: "running",
+      outcome: "succeeded",
+      time: { created: 1_000, updated: 1_010, idle: 62_000 },
+    });
+    expect(elapsedFor(sessionRow, 122_000)).toBe("02:01");
   });
 
   it("clamps clock skew to zero", () => {
@@ -309,7 +326,7 @@ describe("modelLineFor", () => {
     const row = session({ model: { id: "m", providerID: "p", variant: "高" } });
     const line =
       modelLineFor(row, [
-        { id: "m", providerID: "p", name: "模型名称模型名称模型名称模型名称模型名称" },
+        { id: "m", providerID: "p", name: "模型名稱模型名稱模型名稱模型名稱模型名稱" },
       ]) ?? "";
     expect(textColumns(line)).toBeLessThanOrEqual(SIDEBAR_ROW_WIDTH);
     expect(line.endsWith("…")).toBe(true);
