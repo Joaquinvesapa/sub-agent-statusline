@@ -10,37 +10,39 @@ General strategy:
 
 ### 1. Check TUI configuration
 
-Usual file:
+Usual file (OpenCode 2):
 
 ```txt
-~/.config/opencode/tui.json
+~/.config/opencode/cli.json
 ```
 
 Minimal configuration:
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["opencode-subagent-statusline"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["opencode-subagent-statusline"]
 }
 ```
 
-Local build configuration:
+Local build configuration (directory containing a `tui.js` wrapper that re-exports `dist/tui.js`):
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["/absolute/path/to/sub-agent-statusline/dist/tui.js"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["/tmp/subagent-monitor-dev"]
 }
 ```
 
 Verify:
 
 - JSON is valid;
-- the field is named `plugin`;
-- local paths are absolute;
-- `pnpm build` was run before pointing at `dist/tui.js`;
-- OpenCode was restarted after config changes.
+- the file is `~/.config/opencode/cli.json` (in OpenCode 2, entries in `tui.json` are not used);
+- the field is named `plugins` (plural);
+- you did not register it via `opencode plugin add` (which adds it as a server plugin in `opencode.json`);
+- for local builds, `pnpm build` was run and `/tmp/subagent-monitor-dev/tui.js` re-exports the absolute path to `dist/tui.js`;
+- OpenCode was restarted after config changes;
+- if you are still on OpenCode 1, pin `opencode-subagent-statusline@1.3.1` under `"plugin"` in `~/.config/opencode/tui.json` (`2.x` does not load on OpenCode 1).
 
 ### 2. Check OpenCode logs
 
@@ -68,7 +70,7 @@ Try clearing:
 
 Then restart OpenCode.
 
-If testing locally, make sure `tui.json` points to local `dist/tui.js`, not the cached npm package.
+If testing locally, make sure `cli.json` points to your local dev directory (whose `tui.js` re-exports `dist/tui.js`), not the cached npm package.
 
 ## Subagents are running but not visible
 
@@ -86,7 +88,7 @@ Check:
 - whether the sidebar is enabled;
 - whether the section is collapsed;
 - whether the activity belongs to the current session;
-- whether `Alt+B` focuses the list;
+- whether `<leader>z` (or `Alt+B` on legacy 1.x) focuses the list;
 - whether the issue reproduces with a new delegation.
 
 For deeper debugging:
@@ -193,8 +195,10 @@ Verify:
 Try the command palette:
 
 ```txt
-Subagents: Focus sidebar list
+Toggle subagent list focus
 ```
+
+(On legacy 1.x: `Subagents: Focus sidebar list`.)
 
 If the command works but the shortcut does not, the issue is probably keybinding/focus-layer related.
 
@@ -214,15 +218,12 @@ This is intentional. The UI does not invent a destination session.
 
 ## The section disappears or collapses
 
-The TUI stores preferences in `api.kv`:
-
-- `subagents.sidebar.expanded`
-- `subagents.sidebar.enabled`
+In plugin 2.x, UI preferences are stored through OpenCode's `context.storage` (legacy 1.x used `api.kv` with `subagents.sidebar.expanded` and `subagents.sidebar.enabled`).
 
 Try:
 
-- `Subagents: Toggle sidebar section`;
-- `Alt+B`;
+- `Subagents: Toggle monitor` (legacy 1.x: `Subagents: Toggle sidebar section`);
+- `<leader>z` (legacy 1.x: `Alt+B`);
 - restarting OpenCode;
 - checking whether the issue is session-specific or global.
 
@@ -234,7 +235,7 @@ Try:
    pnpm build
    ```
 
-2. Confirm `tui.json` points to:
+2. Confirm `~/.config/opencode/cli.json` points to your local dev directory (e.g. `/tmp/subagent-monitor-dev`) and that its `tui.js` re-exports:
 
    ```txt
    /absolute/path/to/sub-agent-statusline/dist/tui.js
@@ -283,15 +284,6 @@ Use snapshots only when the complete shape is intentional behavior.
 
 ## `pnpm typecheck` passes but package publishing may still be wrong
 
-PR CI runs:
-
-```sh
-pnpm typecheck
-pnpm test
-```
-
-It does not run build or pack dry-run.
-
 If packaging, exports, assets, or `package.json.files` changed, run:
 
 ```sh
@@ -334,7 +326,7 @@ Caution: it can grow quickly and may include session data.
 ## Quick checklist
 
 1. Is OpenCode loading the plugin?
-2. Does `tui.json` point to the expected package or build?
+2. Does `cli.json` (or `tui.json` with `@1.3.1` on OpenCode 1) point to the expected package or local dev directory?
 3. Did you restart OpenCode?
 4. Are there log errors?
 5. Are you seeing a cached version?
@@ -354,7 +346,6 @@ Caution: it can grow quickly and may include session data.
 | `src/events.ts` | If an event is not interpreted. |
 | `src/state.ts` | If counting or persistence looks wrong. |
 | `src/render.ts` | If rows appear/disappear unexpectedly. |
-| `src/reconcile.ts` | If an old `running` row does not close. |
-| `src/tui.tsx` | UI, hydration, or navigation problems. |
-| `src/tui-commands.ts` | Command or `Alt+B` problems. |
+| `src/v2/reconcile.ts` | If an old `running` row does not close or a resumed subagent status looks wrong. |
+| `src/v2/tui.tsx` | UI, keymaps, slots, or navigation problems. |
 | `test/helpers/runtime-harness.ts` | Filesystem/env test failures. |

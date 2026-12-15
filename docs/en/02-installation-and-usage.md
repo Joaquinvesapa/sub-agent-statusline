@@ -4,22 +4,26 @@
 
 ## Quick install
 
-Add the package to OpenCode's TUI configuration file:
+Plugin `2.x` supports **OpenCode 2 only**. Add the package to the `plugins` array in `~/.config/opencode/cli.json`:
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["opencode-subagent-statusline"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["opencode-subagent-statusline"]
 }
 ```
 
 The usual path is:
 
 ```txt
-~/.config/opencode/tui.json
+~/.config/opencode/cli.json
 ```
 
 Then restart OpenCode.
+
+> **OpenCode 2 note:** Terminal plugins are configured in `cli.json` using the plural `plugins` array; entries in `tui.json` are not used in OpenCode 2. Do not install it with `opencode plugin add`, because that command also registers the package as a server plugin in `opencode.json`.
+>
+> **OpenCode 1 (legacy):** Plugin `2.x` does not load on OpenCode 1. If you are still on OpenCode 1, pin `opencode-subagent-statusline@1.3.1` (or `@legacy`) under `"plugin"` in `~/.config/opencode/tui.json`.
 
 ## What you should see
 
@@ -41,26 +45,29 @@ Subagentes
   ✓ Run tests                 01:10
   ✕ Typecheck                 00:08
 
-↳ 1 running · 1 done · 1 error · Σ 3 total
+▸ 1 running · 1 done · 1 error · Σ 3 total
 ```
 
 Exact text can vary depending on state, OpenCode version, and available event data.
 
 ## Test a local build
 
-For local development or testing:
+For local development or testing on OpenCode 2, build the plugin and create a directory containing a `tui.js` entry that re-exports the built bundle (OpenCode 2 resolves `<directory>/tui`):
 
 ```sh
-pnpm install
+pnpm install --ignore-scripts
 pnpm build
+mkdir -p /tmp/subagent-monitor-dev
+echo 'export { default } from "/absolute/path/to/sub-agent-statusline/dist/tui.js";' \
+  > /tmp/subagent-monitor-dev/tui.js
 ```
 
-Then point OpenCode at the built file:
+Then add that directory to `~/.config/opencode/cli.json`:
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["/absolute/path/to/sub-agent-statusline/dist/tui.js"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["/tmp/subagent-monitor-dev"]
 }
 ```
 
@@ -78,11 +85,11 @@ The plugin does not require commands to start collecting activity. Once loaded:
 
 ## Visible statuses
 
-| Status    | Meaning                                                 |
-| --------- | ------------------------------------------------------- |
-| `running` | Evidence of active, pending, or in-progress work.       |
-| `done`    | The work completed or became idle successfully.         |
-| `error`   | Error, failure, cancellation, or abort evidence exists. |
+| Status    | Meaning                                                      |
+| --------- | ------------------------------------------------------------ |
+| `running` | Evidence of active, pending, or in-progress work.            |
+| `done`    | The work completed or became idle successfully.              |
+| `error`   | Error, failure, cancellation, or abort evidence exists.      |
 
 OpenCode can emit many different status words. The plugin normalizes them to these three internal statuses.
 
@@ -94,12 +101,12 @@ It represents real subagent executions.
 
 These situations are normal:
 
-| Situation                                                   | Correct result                          |
-| ----------------------------------------------------------- | --------------------------------------- |
-| A `task` wrapper and a real session represent the same work | Count 1.                                |
-| There are three internal entries but one visible row        | It may count 1.                         |
-| An old `done` row is no longer visible                      | The historical total does not decrease. |
-| Tokens/context are missing                                  | The row is shown without those details. |
+| Situation                                                          | Correct result                              |
+| ------------------------------------------------------------------ | ------------------------------------------- |
+| A `task` wrapper and a real session represent the same work        | Count 1.                                    |
+| There are three internal entries but one visible row               | It may count 1.                             |
+| An old `done` row is no longer visible                             | The historical total does not decrease.     |
+| Tokens/context are missing                                         | The row is shown without those details.     |
 
 For details, see [State model and counters](./05-state-model-and-counters.md).
 
@@ -109,16 +116,16 @@ On plugin 2.x (OpenCode 2), press `<leader>z` (your configured OpenCode leader, 
 
 The sidebar supports keyboard navigation while the list is focused.
 
-| Shortcut           | Action                                                    |
-| ------------------ | --------------------------------------------------------- |
-| `Alt+B`            | Toggle focus between the subagent list and the prompt.    |
-| `j` / `ArrowDown`  | Move selection to the next visible subagent.              |
-| `k` / `ArrowUp`    | Move selection to the previous subagent.                  |
-| `Enter`            | Open the selected session, if a navigable session exists. |
-| `c`                | Toggle completed history for retained `done` rows.        |
-| `h` / `ArrowLeft`  | Collapse the section.                                     |
-| `l` / `ArrowRight` | Expand the section.                                       |
-| `Esc`              | Leave list focus mode and return to the prompt.           |
+| Shortcut          | Action                                                       |
+| ----------------- | ------------------------------------------------------------ |
+| `Alt+B`           | Toggle focus between the subagent list and the prompt.       |
+| `j` / `ArrowDown` | Move selection to the next visible subagent.                 |
+| `k` / `ArrowUp`   | Move selection to the previous subagent.                     |
+| `Enter`           | Open the selected session, if a navigable session exists.    |
+| `c`               | Toggle completed history for retained `done` rows.           |
+| `h` / `ArrowLeft` | Collapse the section.                                        |
+| `l` / `ArrowRight`| Expand the section.                                          |
+| `Esc`             | Leave list focus mode and return to the prompt.              |
 
 You can also use OpenCode's command palette:
 
@@ -159,10 +166,11 @@ grep -n "subagent-statusline\|failed to load tui plugin" ~/.local/share/opencode
 
 Then verify:
 
-- `~/.config/opencode/tui.json` is valid JSON;
-- the field is named `plugin`;
+- `~/.config/opencode/cli.json` is valid JSON (OpenCode 2 ignores `tui.json` once `cli.json` is used);
+- the field is named `plugins` (plural);
 - OpenCode was restarted;
-- a local path, if used, is absolute and points to `dist/tui.js`.
+- if testing a local build, the entry points to a directory with a `tui.js` re-exporting your built `dist/tui.js` via an absolute path;
+- if you are still on OpenCode 1, use `opencode-subagent-statusline@1.3.1` under `plugin` in `~/.config/opencode/tui.json` (`2.x` does not load on OpenCode 1).
 
 ### A new version was installed but the old one still appears
 

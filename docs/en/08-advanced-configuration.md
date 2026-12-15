@@ -1,39 +1,41 @@
 # Advanced configuration
 
-Normal plugin configuration is minimal: add it to OpenCode's `tui.json`. This page documents advanced options for development, diagnostics, debugging, and the runtime file-based mode.
+Normal plugin configuration is minimal: add it to OpenCode 2's `cli.json`. This page documents advanced options for development, diagnostics, debugging, and the runtime file-based mode.
 
 If you only want to use the plugin, you probably do not need to change anything here.
 
 ## Basic TUI configuration
 
-Usual file:
+Usual file (OpenCode 2):
 
 ```txt
-~/.config/opencode/tui.json
+~/.config/opencode/cli.json
 ```
 
 Minimal content:
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["opencode-subagent-statusline"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["opencode-subagent-statusline"]
 }
 ```
 
-Local development:
+Local development (directory containing a `tui.js` wrapper that re-exports `dist/tui.js`):
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["/absolute/path/to/sub-agent-statusline/dist/tui.js"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["/tmp/subagent-monitor-dev"]
 }
 ```
+
+> **Legacy OpenCode 1.x:** OpenCode 1 uses `~/.config/opencode/tui.json` with `"plugin"` (singular) pinned to `opencode-subagent-statusline@1.3.1` (branch `v1`). In OpenCode 2, entries in `tui.json` are not used.
 
 ## Environment variables
 
 These variables are advanced diagnostic controls. They are not stable public API
-for 1.x, except where the README describes user-facing privacy and persistence
+for `2.x`, except where the README describes user-facing privacy and persistence
 behavior.
 
 | Variable | Use | When to touch it |
@@ -52,7 +54,7 @@ behavior.
 ## State paths
 
 The file locations are documented for diagnostics. The exact `state.json` schema
-and `status.txt` format are experimental and may change in 1.x.
+and `status.txt` format are experimental and may change without a SemVer-major bump.
 
 Default runtime state path:
 
@@ -180,7 +182,7 @@ This sets 1 hour. Avoid aggressive values except for diagnostics.
 
 ## Runtime plugin
 
-Runtime mode is experimental/diagnostic in 1.x. Use the TUI plugin for normal
+Runtime mode is experimental/diagnostic. Use the TUI plugin for normal
 OpenCode usage.
 
 Runtime entrypoint:
@@ -241,7 +243,7 @@ Look for package resolution, invalid entrypoint, local build, absolute path, or 
 
 The package declares peers for OpenCode/OpenTUI/Solid:
 
-- `@opencode-ai/plugin`
+- `@opencode/plugin`
 - `@opentui/core`
 - `@opentui/solid`
 - `solid-js`
@@ -275,8 +277,8 @@ If docs should ship in the npm package later:
 
 1. Confirm OpenCode loads the expected plugin.
 2. Check OpenCode logs.
-3. If using a local path, run `pnpm build`.
-4. Confirm `tui.json` uses the package name or an absolute `dist/tui.js` path.
+3. If using a local build, run `pnpm build`.
+4. Confirm `~/.config/opencode/cli.json` lists `"opencode-subagent-statusline"` or your local dev directory (with a `tui.js` re-exporting `dist/tui.js`) under `"plugins"`.
 5. Clear package cache if an old version appears.
 6. Enable `OPENCODE_SUBAGENT_STATUSLINE_DEBUG_EVENTS` if payloads need inspection.
 7. Inspect `state.json` when testing the runtime plugin.
@@ -287,7 +289,7 @@ If docs should ship in the npm package later:
 | File | What to inspect |
 | --- | --- |
 | `src/state.ts` | Paths, persistence, and state env vars. |
-| `src/tui.tsx` | Debug events, DB lookup, hydration, stale threshold. |
+| `src/v2/tui.tsx` | OpenCode 2 TUI plugin, slots, keymaps, and preferences. |
 | `src/index.ts` | Runtime file-based plugin. |
 | `src/render.ts` | Color and text rendering. |
 | `package.json` | Exports, published files, and peer dependencies. |

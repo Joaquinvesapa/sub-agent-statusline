@@ -10,7 +10,7 @@ Practical rule:
 
 According to `CONTRIBUTING.md`, the project expects:
 
-- Node.js 20+
+- Node.js 22.13+
 - pnpm 9+
 
 Note: PR CI uses pnpm 10, while contribution docs say pnpm 9+. For normal development, use pnpm 9+ and respect the lockfile.
@@ -18,7 +18,7 @@ Note: PR CI uses pnpm 10, while contribution docs say pnpm 9+. For normal develo
 ## Local install
 
 ```sh
-pnpm install
+pnpm install --ignore-scripts
 ```
 
 ## Main commands
@@ -49,11 +49,12 @@ pnpm pack --dry-run
 
 ## Build outputs
 
-`tsup.config.ts` creates two main outputs:
+`tsup.config.ts` creates the built outputs from `src/v2/` (OpenCode 2) and `src/index.ts` (experimental runtime):
 
 | Source | Output | Use |
 | --- | --- | --- |
-| `src/tui.tsx` | `dist/tui.js` + types | Main TUI plugin. |
+| `src/v2/index.ts` (`src/v2/tui.tsx`) | `dist/tui.js` + types | Main OpenCode 2 TUI plugin. |
+| `src/v2/server.ts` | `dist/server.js` + types | OpenCode 2 server stub. |
 | `src/index.ts` | `dist/index.js` + types | Runtime file-based plugin. |
 
 Package entrypoints:
@@ -90,7 +91,10 @@ Deep visual TUI E2E automation is intentionally deferred to avoid brittle host-d
 | `src/render.test.ts` | Text rendering, collapse, visibility, duration, tokens, color/no-color. |
 | `src/reconcile.test.ts` | Status normalization, stale-running, backoff, fail-closed behavior. |
 | `src/text-width.test.ts` | Terminal column width for CJK/full-width text, combining marks, and truncation. |
-| `src/tui.test.ts` | Command registration, `Alt+B` keybinding, legacy fallback. |
+| `src/v2/tui.test.ts` | OpenCode 2 TUI plugin registration, keymaps, slots, and preferences. |
+| `src/v2/reconcile.test.ts` | OpenCode 2 status reconciliation and resumed subagent transitions. |
+| `src/v2/format.test.ts` | OpenCode 2 formatting, durations, and labels. |
+| `src/v2/peer-range.test.ts` | OpenCode 2 peer dependency range compatibility. |
 | `test/index.integration.test.ts` | Runtime plugin, `state.json`, `status.txt`, preserve-state, filesystem failures. |
 | `test/helpers/runtime-harness.ts` | Helpers for temp dirs, fixtures, env vars, and fake time. |
 | `test/setup.ts` | Global cleanup for timers, mocks, env vars, and temp dirs. |
@@ -104,15 +108,15 @@ coverage: {
   provider: "v8",
   reporter: ["text", "lcov"],
   include: ["src/**/*.ts"],
-  exclude: ["src/**/*.test.ts", "src/tui.tsx"],
+  exclude: ["src/**/*.test.ts", "src/v2/tui.tsx"],
 }
 ```
 
 Important:
 
-> `src/tui.tsx` is excluded from coverage. Do not claim the complete visual TUI is automatically covered.
+> `src/v2/tui.tsx` is excluded from coverage. Do not claim the complete visual TUI is automatically covered.
 
-Coverage focuses on deterministic `.ts` modules: events, state, render, reconcile, text width helpers, commands, and runtime.
+Coverage focuses on deterministic `.ts` modules: events, state, render, reconcile, text width helpers, v2 helpers, and runtime.
 
 ## Arrange / Act / Assert
 
@@ -153,11 +157,11 @@ expect(output).toMatchSnapshot();
 
 1. Identify the behavior to protect.
 2. Pick the colocated test file:
+   - `src/v2/reconcile.test.ts`, `src/v2/format.test.ts`, `src/v2/selection.test.ts`, `src/v2/tui.test.ts`
    - `src/events.test.ts`
    - `src/state.test.ts`
    - `src/render.test.ts`
    - `src/reconcile.test.ts`
-   - `src/tui.test.ts`
 3. Build minimal inputs.
 4. Call the public function or helper under test.
 5. Assert visible behavior, not accidental implementation detail.
@@ -240,37 +244,40 @@ Do not add deep automation yet for:
 
 - full OpenTUI visual snapshots;
 - complete host-driven OpenCode navigation;
-- broad E2E over `src/tui.tsx`.
+- broad E2E over `src/v2/tui.tsx`.
 
 For real UI changes, prefer:
 
 1. unit tests for extractable logic;
-2. command tests if registration/keybindings changed;
+2. command/keymap tests if registration or keybindings changed;
 3. manual OpenCode smoke test.
 
 ## Manual TUI smoke test
 
-When changing `src/tui.tsx`, `src/render.ts`, or visible behavior:
+When changing `src/v2/tui.tsx`, `src/v2/format.ts`, or visible behavior on OpenCode 2:
 
-1. Build:
+1. Build and create a local dev directory that re-exports `dist/tui.js` (OpenCode 2 resolves `<directory>/tui`):
 
    ```sh
    pnpm build
+   mkdir -p /tmp/subagent-monitor-dev
+   echo 'export { default } from "/absolute/path/to/sub-agent-statusline/dist/tui.js";' \
+     > /tmp/subagent-monitor-dev/tui.js
    ```
 
-2. Configure OpenCode with an absolute path:
+2. Configure OpenCode 2 in `~/.config/opencode/cli.json`:
 
    ```json
    {
-     "$schema": "https://opencode.ai/tui.json",
-     "plugin": ["/absolute/path/to/sub-agent-statusline/dist/tui.js"]
+     "$schema": "https://opencode.ai/v2/cli.json",
+     "plugins": ["/tmp/subagent-monitor-dev"]
    }
    ```
 
 3. Restart OpenCode.
 4. Run a delegation/subagent.
 5. Verify sidebar, statuses, and duration.
-6. Test `Alt+B`, `j/k`, arrows, `Enter`, and `Esc`.
+6. Test `<leader>z`, `j`/`k`, `h`/`l`, `c`, `Enter`, and `Esc`.
 7. If token/context data exists, confirm it does not break the row.
 8. Check logs if the plugin does not load.
 
@@ -286,9 +293,9 @@ pnpm typecheck
 pnpm test
 ```
 
-It does not run `pnpm build` or `pnpm pack --dry-run`.
+Plus production dependency audit, `pnpm pack --dry-run`, and clean tarball install smoke checks against OpenCode 2 peer ranges.
 
-If your change touches build, package exports, published assets, or `package.json.files`, run those commands manually.
+If your change touches build, package exports, published assets, or `package.json.files`, run `pnpm build` and `pnpm pack --dry-run` locally as well.
 
 ## Contribution practices
 

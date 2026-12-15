@@ -10,37 +10,39 @@ La estrategia general:
 
 ### 1. Revisá la configuración TUI
 
-Archivo usual:
+Archivo usual (OpenCode 2):
 
 ```txt
-~/.config/opencode/tui.json
+~/.config/opencode/cli.json
 ```
 
 Configuración mínima:
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["opencode-subagent-statusline"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["opencode-subagent-statusline"]
 }
 ```
 
-Si usás build local:
+Si usás build local (directorio con un wrapper `tui.js` que re-exporta `dist/tui.js`):
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["/absolute/path/to/sub-agent-statusline/dist/tui.js"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["/tmp/subagent-monitor-dev"]
 }
 ```
 
 Puntos a verificar:
 
 - el JSON es válido;
-- el campo se llama `plugin`;
-- la ruta local es absoluta;
-- ejecutaste `pnpm build` antes de apuntar a `dist/tui.js`;
-- reiniciaste OpenCode después de cambiar config.
+- el archivo es `~/.config/opencode/cli.json` (en OpenCode 2, las entradas en `tui.json` no se usan);
+- el campo se llama `plugins` (en plural);
+- no lo registraste con `opencode plugin add` (ese comando lo agrega como plugin de servidor en `opencode.json`);
+- para build local, ejecutaste `pnpm build` y `/tmp/subagent-monitor-dev/tui.js` re-exporta la ruta absoluta a `dist/tui.js`;
+- reiniciaste OpenCode después de cambiar config;
+- si seguís en OpenCode 1, fijá `opencode-subagent-statusline@1.3.1` bajo `"plugin"` en `~/.config/opencode/tui.json` (`2.x` no carga en OpenCode 1).
 
 ### 2. Revisá logs de OpenCode
 
@@ -68,7 +70,7 @@ Probá limpiar:
 
 Después reiniciá OpenCode.
 
-Si estás probando localmente, asegurate de que `tui.json` apunte a la ruta local de `dist/tui.js`, no al paquete npm cacheado.
+Si estás probando localmente, asegurate de que `cli.json` apunte a tu directorio local de desarrollo (cuyo `tui.js` re-exporta `dist/tui.js`), no al paquete npm cacheado.
 
 ## No veo subagentes aunque están corriendo
 
@@ -86,7 +88,7 @@ Qué revisar:
 - si la sidebar está habilitada;
 - si la sección está colapsada;
 - si la actividad pertenece a la sesión actual;
-- si `Alt+B` enfoca la lista;
+- si `<leader>z` (o `Alt+B` en legacy 1.x) enfoca la lista;
 - si el problema se reproduce con una nueva delegación.
 
 Para debug profundo, activá eventos:
@@ -130,12 +132,12 @@ También puede ser correcto.
 
 Casos normales:
 
-| Caso                                         | Por qué pasa                                    |
-| -------------------------------------------- | ----------------------------------------------- |
-| Hay más entradas internas que filas          | El render colapsó duplicados.                   |
-| El total es mayor que filas visibles         | Filas `done` viejas se ocultaron o podaron.     |
-| Un wrapper aparece pero no suma              | `source: "tool"` es evidencia, no ejecución.    |
-| Un subtask y una sesión cuentan una sola vez | El contador se reconcilió hacia la sesión real. |
+| Caso                                            | Por qué pasa                                 |
+| ----------------------------------------------- | -------------------------------------------- |
+| Hay más entradas internas que filas             | El render colapsó duplicados.                |
+| El total es mayor que filas visibles            | Filas `done` viejas se ocultaron o podaron.  |
+| Un wrapper aparece pero no suma                 | `source: "tool"` es evidencia, no ejecución. |
+| Un subtask y una sesión cuentan una sola vez    | El contador se reconcilió hacia la sesión real. |
 
 ## Veo subagentes `running` viejos
 
@@ -195,8 +197,10 @@ Verificá:
 También podés probar desde la command palette:
 
 ```txt
-Subagents: Focus sidebar list
+Toggle subagent list focus
 ```
+
+(En legacy 1.x: `Subagents: Focus sidebar list`.)
 
 Si el comando funciona pero el atajo no, el problema probablemente está en keybinding/capa de foco.
 
@@ -222,15 +226,12 @@ Esto es intencional. La UI no inventa una sesión de destino.
 
 ## La sección desaparece o se colapsa
 
-La TUI guarda preferencias en `api.kv`:
-
-- `subagents.sidebar.expanded`
-- `subagents.sidebar.enabled`
+En el plugin 2.x las preferencias de UI se guardan con `context.storage` de OpenCode (en legacy 1.x se usaba `api.kv` con `subagents.sidebar.expanded` y `subagents.sidebar.enabled`).
 
 Probá:
 
-- usar `Subagents: Toggle sidebar section`;
-- usar `Alt+B`;
+- usar `Subagents: Toggle monitor` (en legacy 1.x: `Subagents: Toggle sidebar section`);
+- usar `<leader>z` (en legacy 1.x: `Alt+B`);
 - reiniciar OpenCode;
 - revisar si el problema aparece solo en una sesión o globalmente.
 
@@ -244,7 +245,7 @@ Pasos:
    pnpm build
    ```
 
-2. Verificá que `tui.json` apunte a:
+2. Verificá que `~/.config/opencode/cli.json` apunte a tu directorio local de desarrollo (por ejemplo `/tmp/subagent-monitor-dev`) y que su `tui.js` re-exporte:
 
    ```txt
    /absolute/path/to/sub-agent-statusline/dist/tui.js
@@ -293,15 +294,6 @@ Usá snapshot solo si el shape completo es el contrato.
 
 ## `pnpm typecheck` pasa pero el paquete puede no publicar bien
 
-El CI de PR corre:
-
-```sh
-pnpm typecheck
-pnpm test
-```
-
-No corre build ni pack dry-run.
-
 Si tocaste packaging, exports, assets o `package.json.files`, corré:
 
 ```sh
@@ -348,7 +340,7 @@ Precaución: puede crecer rápido y contener datos de sesiones.
 Cuando algo falla, seguí este orden:
 
 1. ¿OpenCode carga el plugin?
-2. ¿`tui.json` apunta al paquete o build correcta?
+2. ¿`cli.json` (o `tui.json` con `@1.3.1` en OpenCode 1) apunta al paquete o directorio local correcto?
 3. ¿Reiniciaste OpenCode?
 4. ¿Hay errores en logs?
 5. ¿Estás viendo una versión cacheada?
@@ -360,15 +352,14 @@ Cuando algo falla, seguí este orden:
 
 ## Archivos útiles para investigar
 
-| Archivo                                | Cuándo mirarlo                                 |
-| -------------------------------------- | ---------------------------------------------- |
-| `README.md`                            | Instalación y troubleshooting básico.          |
-| `docs/es/02-instalacion-y-uso.md`      | Uso normal y setup local.                      |
-| `docs/es/08-configuracion-avanzada.md` | Variables de entorno, rutas y debug.           |
-| `src/events.ts`                        | Si un evento no se interpreta.                 |
-| `src/state.ts`                         | Si el conteo o persistencia parece incorrecto. |
-| `src/render.ts`                        | Si una fila aparece/desaparece raro.           |
-| `src/reconcile.ts`                     | Si un `running` viejo no se cierra.            |
-| `src/tui.tsx`                          | Si falla UI, hydration o navegación.           |
-| `src/tui-commands.ts`                  | Si fallan comandos o `Alt+B`.                  |
-| `test/helpers/runtime-harness.ts`      | Si fallan tests de filesystem/env.             |
+| Archivo                               | Cuándo mirarlo                                |
+| ------------------------------------- | --------------------------------------------- |
+| `README.md`                           | Instalación y troubleshooting básico.         |
+| `docs/es/02-instalacion-y-uso.md`     | Uso normal y setup local.                     |
+| `docs/es/08-configuracion-avanzada.md`| Variables de entorno, rutas y debug.          |
+| `src/events.ts`                       | Si un evento no se interpreta.                |
+| `src/state.ts`                        | Si el conteo o persistencia parece incorrecto.|
+| `src/render.ts`                       | Si una fila aparece/desaparece raro.          |
+| `src/v2/reconcile.ts`                 | Si un `running` viejo no se cierra o falla al reanudar. |
+| `src/v2/tui.tsx`                      | Si falla UI, keymaps, slots o navegación.     |
+| `test/helpers/runtime-harness.ts`     | Si fallan tests de filesystem/env.            |

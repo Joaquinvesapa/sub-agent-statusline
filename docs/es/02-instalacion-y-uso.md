@@ -4,22 +4,26 @@
 
 ## Instalación rápida
 
-Agregá el paquete al archivo de configuración TUI de OpenCode:
+El plugin `2.x` soporta **únicamente OpenCode 2**. Agregá el paquete al array `plugins` en `~/.config/opencode/cli.json`:
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["opencode-subagent-statusline"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["opencode-subagent-statusline"]
 }
 ```
 
 La ruta usual es:
 
 ```txt
-~/.config/opencode/tui.json
+~/.config/opencode/cli.json
 ```
 
 Después reiniciá OpenCode.
+
+> **Nota para OpenCode 2:** Los plugins de terminal se configuran en `cli.json` usando el array plural `plugins`; las entradas en `tui.json` no se usan en OpenCode 2. No lo instales con `opencode plugin add`, porque ese comando también registra el paquete como plugin de servidor en `opencode.json`.
+>
+> **OpenCode 1 (legacy):** El plugin `2.x` no carga en OpenCode 1. Si seguís en OpenCode 1, fijá `opencode-subagent-statusline@1.3.1` (o `@legacy`) bajo `"plugin"` en `~/.config/opencode/tui.json`.
 
 ## Qué deberías ver
 
@@ -41,26 +45,29 @@ Subagentes
   ✓ Run tests                 01:10
   ✕ Typecheck                 00:08
 
-↳ 1 running · 1 done · 1 error · Σ 3 total
+▸ 1 running · 1 done · 1 error · Σ 3 total
 ```
 
 Los textos exactos pueden variar según el estado, la versión de OpenCode y la información disponible en eventos.
 
 ## Probar una build local
 
-Para desarrollar o probar cambios locales:
+Para desarrollar o probar cambios locales en OpenCode 2, compilá el plugin y creá un directorio con un archivo `tui.js` que re-exporte la build (OpenCode 2 resuelve `<directorio>/tui`):
 
 ```sh
-pnpm install
+pnpm install --ignore-scripts
 pnpm build
+mkdir -p /tmp/subagent-monitor-dev
+echo 'export { default } from "/absolute/path/to/sub-agent-statusline/dist/tui.js";' \
+  > /tmp/subagent-monitor-dev/tui.js
 ```
 
-Después apuntá OpenCode al archivo construido:
+Después agregá ese directorio a `~/.config/opencode/cli.json`:
 
 ```json
 {
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["/absolute/path/to/sub-agent-statusline/dist/tui.js"]
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["/tmp/subagent-monitor-dev"]
 }
 ```
 
@@ -78,8 +85,8 @@ El plugin no requiere comandos para empezar a recolectar actividad. Una vez carg
 
 ## Estados visibles
 
-| Estado    | Qué significa                                             |
-| --------- | --------------------------------------------------------- |
+| Estado    | Qué significa                                               |
+| --------- | ----------------------------------------------------------- |
 | `running` | Hay evidencia de trabajo activo, pendiente o en progreso. |
 | `done`    | El trabajo terminó o quedó idle exitosamente.             |
 | `error`   | Hubo error, fallo, cancelación o aborto.                  |
@@ -94,10 +101,10 @@ Representa ejecuciones reales de subagentes.
 
 Por eso estas situaciones son normales:
 
-| Situación                                                | Resultado correcto                 |
-| -------------------------------------------------------- | ---------------------------------- |
-| Un wrapper `task` y una sesión real representan lo mismo | Cuenta 1.                          |
-| Hay tres entradas internas pero una sola fila visible    | Puede contar 1.                    |
+| Situación                                                 | Resultado correcto                  |
+| --------------------------------------------------------- | ----------------------------------- |
+| Un wrapper `task` y una sesión real representan lo mismo | Cuenta 1.                           |
+| Hay tres entradas internas pero una sola fila visible    | Puede contar 1.                     |
 | Un `done` viejo ya no se ve                              | El total histórico no baja.        |
 | Tokens/contexto no aparecen                              | La fila se muestra sin esos datos. |
 
@@ -109,8 +116,8 @@ En el plugin 2.x (OpenCode 2), presioná `<leader>z` (tu leader configurado en O
 
 La sidebar soporta navegación por teclado cuando la lista está enfocada.
 
-| Atajo              | Acción                                                    |
-| ------------------ | --------------------------------------------------------- |
+| Atajo              | Acción                                                      |
+| ------------------ | ----------------------------------------------------------- |
 | `Alt+B`            | Alterna foco entre la lista de subagentes y el prompt.    |
 | `j` / `ArrowDown`  | Mueve la selección al siguiente subagente visible.        |
 | `k` / `ArrowUp`    | Mueve la selección al subagente anterior.                 |
@@ -159,10 +166,11 @@ grep -n "subagent-statusline\|failed to load tui plugin" ~/.local/share/opencode
 
 Después verificá:
 
-- que `~/.config/opencode/tui.json` tenga JSON válido;
-- que el campo se llame `plugin`;
+- que `~/.config/opencode/cli.json` tenga JSON válido (en OpenCode 2 las entradas en `tui.json` no se usan);
+- que el campo se llame `plugins` (en plural);
 - que hayas reiniciado OpenCode;
-- que la ruta local, si usás una, sea absoluta y apunte a `dist/tui.js`.
+- que si usás build local, la entrada apunte a un directorio con un `tui.js` que re-exporte `dist/tui.js` usando ruta absoluta;
+- si seguís en OpenCode 1, fijá `opencode-subagent-statusline@1.3.1` bajo `plugin` en `~/.config/opencode/tui.json` (`2.x` no carga en OpenCode 1).
 
 ### Instalé una versión nueva pero veo la vieja
 
