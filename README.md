@@ -204,7 +204,7 @@ OpenCode event payloads can vary by version and by event type. The plugin shows 
 
 ## Local privacy and persistence
 
-The plugin persists a local JSON state file and `status.txt` snapshot under `XDG_RUNTIME_DIR` or the system temp directory by default. Those files can include OpenCode-derived subagent titles and summaries, which may contain short fragments derived from prompts or task descriptions. Files are written best-effort with owner-only permissions and atomic temp-file replacement where Node and the host filesystem support them.
+The OpenCode 2 TUI plugin persists only two UI preferences (`expanded` and `showCompleted`) via OpenCode's `context.storage`; it does not write `state.json` or `status.txt`. The legacy `./runtime` export persists a local JSON state file and `status.txt` snapshot under `XDG_RUNTIME_DIR` or the system temp directory by default. Those files can include OpenCode-derived subagent titles and summaries, which may contain short fragments derived from prompts or task descriptions. Files are written best-effort with owner-only permissions and atomic temp-file replacement where Node and the host filesystem support them.
 
 `OPENCODE_SUBAGENT_STATUSLINE_STATE` overrides the state file path. Treat that environment variable as trusted local configuration because the plugin will write status data to the configured path.
 
@@ -252,6 +252,7 @@ Package entrypoints:
 ```txt
 opencode-subagent-statusline          -> OpenCode 2 TUI plugin
 opencode-subagent-statusline/tui      -> OpenCode 2 TUI plugin (same entry)
+opencode-subagent-statusline/server   -> OpenCode 2 no-op server stub
 opencode-subagent-statusline/runtime  -> experimental/diagnostic runtime mode
 ```
 

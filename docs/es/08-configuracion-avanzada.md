@@ -34,6 +34,8 @@ Para desarrollo local (directorio con un wrapper `tui.js` que re-exporta `dist/t
 
 ## Variables de entorno
 
+Estas variables aplican al export legacy `./runtime` y a OpenCode 1; el plugin TUI de OpenCode 2 (`src/v2/`) no las lee ni escribe `state.json`/`status.txt`.
+
 | Variable                                        | Uso                                                   | Cuándo tocarla                        |
 | ----------------------------------------------- | ----------------------------------------------------- | ------------------------------------- |
 | `OPENCODE_SUBAGENT_STATUSLINE_STATE`            | Sobrescribe la ruta de `state.json`.                  | Tests, debugging o runtime custom.    |

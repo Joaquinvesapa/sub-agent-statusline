@@ -128,6 +128,6 @@ El límite actual es la UI visual completa dentro del host OpenCode/OpenTUI: no 
 Para entender el código, seguí con:
 
 - [Arquitectura](./03-arquitectura.md)
-- `04-flujo-de-eventos.md` _(pendiente)_
-- `05-modelo-de-estado-y-contadores.md` _(pendiente)_
-- `06-renderizado-y-deduplicacion.md` _(pendiente)_
+- [Flujo de eventos](./04-flujo-de-eventos.md)
+- [Modelo de estado y contadores](./05-modelo-de-estado-y-contadores.md)
+- [Renderizado y deduplicación](./06-renderizado-y-deduplicacion.md)

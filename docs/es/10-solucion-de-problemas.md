@@ -101,7 +101,7 @@ OPENCODE_SUBAGENT_STATUSLINE_DEBUG_EVENTS=1 opencode
 
 Puede ser correcto.
 
-El plugin deduplica representaciones técnicas del mismo trabajo.
+En OpenCode 2 (`src/v2/`) no se deduplica nada, pero las filas completadas (`done` y `unknown`) se limitan a `3` mientras `showCompleted` es `false` (presiona `c` con foco o ejecuta `Subagents: Toggle completed history` para mostrar todas las hijas de la sesión). En OpenCode 1 / `./runtime` legacy, el plugin además deduplica representaciones técnicas del mismo trabajo:
 
 Ejemplo interno:
 

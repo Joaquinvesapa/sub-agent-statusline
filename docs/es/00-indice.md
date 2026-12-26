@@ -1,6 +1,6 @@
 # Documentación en español
 
-Esta carpeta explica cómo funciona `opencode-subagent-statusline`: qué problema resuelve, cómo se integra con OpenCode, cómo procesa eventos de subagentes y cómo se mantiene el proyecto.
+Esta carpeta explica cómo funciona `opencode-subagent-statusline`: qué problema resuelve, cómo se integra con OpenCode 2, cómo lee las sesiones hijas desde el host y cómo se mantiene el proyecto.
 
 La documentación está pensada para dos públicos:
 
@@ -29,9 +29,9 @@ Si es tu primera vez en el repo, seguí este orden:
 | [01-vision-general.md](./01-vision-general.md) | Entender qué hace el plugin y cuáles son sus piezas principales. |
 | [02-instalacion-y-uso.md](./02-instalacion-y-uso.md) | Instalar el plugin en OpenCode y usar la sidebar. |
 | [03-arquitectura.md](./03-arquitectura.md) | Entender los módulos del código y cómo se conectan. |
-| [04-flujo-de-eventos.md](./04-flujo-de-eventos.md) | Seguir el camino desde un evento de OpenCode hasta una fila visible. |
-| [05-modelo-de-estado-y-contadores.md](./05-modelo-de-estado-y-contadores.md) | Explicar `StatuslineState`, `ChildSessionState`, sources y `totalExecuted`. |
-| [06-renderizado-y-deduplicacion.md](./06-renderizado-y-deduplicacion.md) | Explicar collapse de filas, visibilidad y diferencias entre estado interno y UI. |
+| [04-flujo-de-eventos.md](./04-flujo-de-eventos.md) | Seguir cómo `context.data`, `data.listen` y la sincronización de sesiones alimentan la sidebar y el footer. |
+| [05-modelo-de-estado-y-contadores.md](./05-modelo-de-estado-y-contadores.md) | Explicar `V2Session`, `deriveStatus`, los contadores en vivo y las preferencias persistidas. |
+| [06-renderizado-y-deduplicacion.md](./06-renderizado-y-deduplicacion.md) | Explicar el layout de sidebar/footer, formato, ancho de columnas, colores de tema, límite de completadas y por qué V2 no deduplica. |
 | [07-interfaz-tui.md](./07-interfaz-tui.md) | Documentar sidebar, footer, navegación y comandos. |
 | [08-configuracion-avanzada.md](./08-configuracion-avanzada.md) | Variables de entorno, archivos de estado, debug y rutas. |
 | [09-desarrollo-y-testing.md](./09-desarrollo-y-testing.md) | Comandos, estrategia de tests, límites de cobertura y smoke tests. |

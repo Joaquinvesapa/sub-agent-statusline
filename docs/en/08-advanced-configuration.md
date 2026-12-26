@@ -34,9 +34,7 @@ Local development (directory containing a `tui.js` wrapper that re-exports `dist
 
 ## Environment variables
 
-These variables are advanced diagnostic controls. They are not stable public API
-for `2.x`, except where the README describes user-facing privacy and persistence
-behavior.
+These variables apply to the legacy `./runtime` export and OpenCode 1; the OpenCode 2 TUI plugin (`src/v2/`) does not read them or write `state.json`/`status.txt`. They are advanced diagnostic controls and not stable public API for `2.x`, except where the README describes user-facing privacy and persistence behavior.
 
 | Variable | Use | When to touch it |
 | --- | --- | --- |
