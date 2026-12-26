@@ -1,423 +1,89 @@
 # Renderizado y deduplicación
 
-`src/render.ts` convierte el estado interno en una vista útil. No muestra todos los `children` tal como están guardados. Primero ordena, colapsa duplicados, filtra filas y arma un resumen agregado.
+En OpenCode 2 **no se deduplica nada**. El host expone directamente las sesiones hijas reales mediante `context.data.session.family()` y `context.data.session.list()` (filtradas por `parentID`), por lo que no hay filas sintéticas `subtask:*` ni wrappers `tool:*` que fusionar. Cada sesión hija en `context.data` produce como máximo una fila. Este archivo conserva `deduplicacion` en su nombre únicamente para no romper enlaces existentes.
 
-La regla central:
-
-> La UI muestra trabajo entendible para humanos, no todos los detalles técnicos que el estado guarda como evidencia.
-
-## De estado interno a filas visibles
-
-El flujo conceptual es:
+La versión 2 divide el renderizado entre formateo puro en `src/v2/format.ts` (apoyado en `src/text-width.ts`), resolución de tema en `src/v2/theme.ts` y layout Solid/OpenTUI en `src/v2/tui.tsx`.
 
 ```txt
-StatuslineState.children
+items()  [childrenOf() ordenado con byPriority]
   ↓
-ordenar por prioridad
+maxCandidates(items, showCompleted, MAX_DONE_ROWS = 3)
   ↓
-collapseSubagentWorkItems()
-  ↓
-filtrar visibilidad
-  ↓
-renderStatusLine() / sidebar
+visible()  ──▶  <SidebarSubagents>  [src/v2/tui.tsx]
+                  ├─ línea 1:  cursor + statusMarker + wrapLabel(labelFor, LABEL_WIDTH = 29, 2)[0]
+                  ├─ línea 2?: LABEL_INDENT + wrapLabel(...)[1]
+                  ├─ meta:     metaFor(item, now)            [    ↳ <reloj> duración [<monedas> tok]]
+                  └─ modelo?:  modelLineFor(item, catalog)   [    <nombre> [· <variante>]]
+                      └─ ancho de columnas y truncado vía src/text-width.ts
+                      └─ colores vía resolveColor(context.theme, THEME_TOKENS)
 ```
 
-Esto explica por qué puede haber tres entradas internas para un solo trabajo delegado, pero una sola fila visible.
+## Ordenamiento y límite de visibilidad
 
-## Por qué hace falta deduplicar
+Antes de que las filas lleguen al JSX, `src/v2/reconcile.ts` decide qué aparece y en qué orden:
 
-OpenCode puede emitir varias representaciones del mismo subagente:
+- **Prioridad (`byPriority`)**: primero el trabajo activo (`running` > `stale` > `error`) y al final las filas terminales (`done` y `unknown`). Los empates se resuelven por `time.updated` más reciente primero.
+- **Límite de completadas (`maxCandidates`)**: cuando `prefs.showCompleted` es `false`, todas las filas `running`, `stale` y `error` permanecen visibles mientras las terminales (`done` y `unknown` juntas) se limitan a `MAX_DONE_ROWS` (`3`). Activar el historial de completados (`c` o `Subagents: Toggle completed history`) quita el límite y muestra todas las hijas de la familia.
+
+El límite solo filtra `visible()`. Los contadores del encabezado de la sidebar siguen reflejando todo `items()`.
+
+## Anatomía de la sidebar (`<SidebarSubagents>`)
+
+`<SidebarSubagents>` se monta en el slot `sidebar.content` y se renderiza siempre, incluso con cero subagentes, para mantener visibles el encabezado y los contadores:
 
 ```txt
-tool:prt_task       wrapper técnico de task
-subtask:prt_sub     parte sintética de mensaje
-ses_child           sesión hija real
+▼ Subagents ●
+● 1 run · ✓ 2 done · ✕ 0 err
+› [ ] Review auth changes (explore)
+    ↳  00:42  1,200 tok
+    Claude Opus · high
+  [✓] Run unit tests
+    ↳  01:10
+j/k · enter · c · h/l · esc
 ```
 
-Para el usuario, eso suele ser una sola delegación.
+- **Encabezado**: fila clicable que alterna `prefs.expanded`, mostrando `▼` (`SIDEBAR_ARROW_EXPANDED`) o `▶` (`SIDEBAR_ARROW_COLLAPSED`) antes de `Subagents`, más `●` (`FOCUS_INDICATOR`) cuando tiene foco.
+- **Contadores**: `● <n> run · ✓ <n> done · ✕ <n> err`, con una línea adicional `◐ <n> stale` solo cuando `stale > 0`.
+- **Filas** (visibles solo si `prefs.expanded` es `true`): hasta 4 líneas por hija — línea principal (cursor de teclado `›` = `CURSOR_MARKER` o espacio, `statusMarker` entre corchetes y línea 1 del título), segunda línea opcional con sangría `LABEL_INDENT` (`"    "`, 4 espacios), línea meta (`metaFor`) y línea de modelo opcional (`modelLineFor`).
+- **Ayuda de foco**: `j/k · enter · c · h/l · esc`, visible solo cuando `focused()` es `true`.
 
-Si la UI mostrara todo sin procesar, aparecerían duplicados como:
+## Reglas de formato y cálculo de ancho
+
+El slot `sidebar.content` de OpenCode 2 no publica su ancho, así que `src/v2/format.ts` fija un presupuesto de `SIDEBAR_ROW_WIDTH = 34` columnas y `LABEL_WIDTH = SIDEBAR_ROW_WIDTH - 5` (`29` columnas) para ajustar las filas de forma controlada en lugar de dejar que el renderizador corte palabras en una columna arbitraria.
+
+| Elemento | Fuente | Comportamiento |
+| --- | --- | --- |
+| Marcador de estado | `statusMarker` | `[ ]` (`running`), `[~]` (`stale`), `[x]` (`error`), `[✓]` (`done`), `[-]` (`unknown`). |
+| Etiqueta | `labelFor`, `wrapLabel` | Usa `title` y añade ` (<agent>)` solo si `agent` no está vacío, no es `"code"` y no figura ya en `title` (sin distinguir mayúsculas). Sin título, usa `agent` o `"subagent"`. Ajusta por límite de palabra hasta 2 líneas y aplica elipsis (`…`) en la segunda línea a `LABEL_WIDTH`. |
+| Duración | `elapsedFor`, `formatDuration` | `MM:SS` debajo de 1 hora, `HH:MM:SS` a partir de 1 hora; valores negativos o ausentes se fijan en `00:00`. Avanza hasta `now` solo mientras `deriveStatus` es `"running"`; en otro caso se congela en `time.idle ?? time.updated ?? now` (V2 escribe `created` y `updated` con milisegundos de diferencia, por lo que usar solo `time.updated` mostraría `00:00` al finalizar). |
+| Tokens | `resolveTokensTotal`, `tokensFor`, `metaFor` | Suma `tokens.input + tokens.output` y se omite si falta o es `<= 0`. Formatea `<n> tok` (separadores `en-US`) debajo de 1.000.000 y `<x.x>M tok` desde 1.000.000. Usa los glifos Nerd Font `CLOCK_ICON` (`\u{f017}`) y `TOKEN_ICON` (`\u{f51e}`). V2 no muestra porcentaje de contexto. |
+| Línea de modelo | `modelLineFor` | Busca `session.model` en `context.data.location.model.list(session.location)` coincidiendo en `providerID` y en `id` o `modelID`, con fallback al `model.id` crudo. Añade ` · <variant>` si existe, agrega `LABEL_INDENT` y recorta con elipsis a `LABEL_WIDTH`. |
+| Ancho en columnas | `src/text-width.ts` | `textColumns`, `takeColumns` y `truncateToColumns` cuentan caracteres CJK/emoji anchos como 2 columnas y marcas combinantes, ZWJ y caracteres de control como 0, manteniendo el texto dentro de `SIDEBAR_ROW_WIDTH`. |
+
+## Footer de inicio (`<FooterSummary>`)
+
+`<FooterSummary>` se monta en `home.footer.status` y recorre `allSubagents()` en todas las sesiones:
 
 ```txt
-↳ Run tests       running
-↳ Run tests       running
-↳ test-agent      running
+↳ 1 run · 2 done · 0 err
 ```
 
-El render intenta mostrar una sola fila clara, usando la mejor evidencia disponible.
+Cuando `busyCount + doneCount + failedCount === 0`, no renderiza nada. Su color es `themeColor("error")` si `failedCount > 0`, y `themeColor("running")` en caso contrario.
 
-## Diferencia entre deduplicación y conteo
+## Colores de tema y resaltado por interacción
 
-Deduplicar filas visibles no es lo mismo que contar ejecuciones.
+`src/v2/theme.ts` define siete roles semánticos en `THEME_TOKENS` (`header`, `muted`, `selected`, `running`, `done`, `error`, `stale`), cada uno apuntando a una ruta de `ResolvedTheme` de `@opencode/theme` con fallback hexadecimal:
 
-| Concepto             | Dónde vive                 | Pregunta que responde                  |
-| -------------------- | -------------------------- | -------------------------------------- |
-| Conteo               | `src/state.ts`             | ¿Cuántas ejecuciones reales hubo?      |
-| Deduplicación visual | `src/render.ts`            | ¿Cuántas filas debería ver el usuario? |
-| Estado interno       | `StatuslineState.children` | ¿Qué evidencia conoce el plugin?       |
+- `themeColor()` invoca `resolveColor(state.context?.theme, ...)` en cada render en lugar de cachearlo al montar, de modo que los cambios de tema se reflejan al instante.
+- Los objetos `RGBA` de OpenTUI se validan por forma mediante su propiedad `buffer` (`ArrayBuffer.isView` o `Array.isArray`) en vez de `instanceof RGBA`, porque el host puede cargar su propia copia de `@opentui/core`.
+- Pasar el puntero sobre una fila (`hoveredID() === item.id`) o seleccionarla con el teclado (`isCursor()`) activa `isActive`, resaltando sus líneas de título, meta y modelo con el color `header`. Solo el cursor de teclado muestra el marcador `›` en color `selected`.
 
-Ejemplo:
+## Export legacy `./runtime` (OpenCode 1)
 
-```txt
-children internos: 3
-filas visibles:   1
-totalExecuted:    1
-```
+En el export legacy `./runtime` (`src/render.ts`), `collapseSubagentWorkItems()` deduplicaba entradas `tool:*`, `subtask:*` y `ses_*` en una sola fila visible, y `renderStatusLine()` emitía texto ANSI para `status.txt` (controlado por `NO_COLOR=1` y `OPENCODE_SUBAGENT_STATUSLINE_COLOR=0`). `src/v2/` no importa nada de `src/render.ts`.
 
-Esto puede ser completamente correcto.
+## Siguiente lectura
 
-## Orden de prioridad
-
-Antes de renderizar, los items se ordenan para que lo más relevante aparezca primero.
-
-Reglas generales:
-
-- items más nuevos primero;
-- `running` y `error` importan más que históricos viejos;
-- tie-break por `id` para mantener orden estable.
-
-El orden estable evita que la UI salte de forma innecesaria cuando dos items tienen timestamps iguales.
-
-## Collapse de work items
-
-La función principal es `collapseSubagentWorkItems()`.
-
-Su objetivo es agrupar representaciones relacionadas del mismo trabajo.
-
-Agrupaciones típicas:
-
-| Caso                                                     | Resultado esperado                           |
-| -------------------------------------------------------- | -------------------------------------------- |
-| `subtask:*` con `targetSessionID` hacia `ses_*`          | Se muestra una sola fila enriquecida.        |
-| `tool:*` asociado a un `subtask:*` y una sesión real     | Se oculta el wrapper técnico.                |
-| sesión real duplicada por fila sintética más descriptiva | Se fusionan datos terminales/tokens/timing.  |
-| wrapper genérico sin correlación segura                  | No se colapsa con una sesión no relacionada. |
-
-## Qué datos se fusionan
-
-Cuando hay una relación segura, el render puede copiar o preferir datos de una sesión real hacia una fila sintética.
-
-Datos útiles:
-
-- `status` terminal (`done` o `error`);
-- `endedAt`;
-- duración;
-- `targetSessionID`;
-- tokens/contexto;
-- color;
-- resumen o título más útil.
-
-Esto permite que una fila con buen título humano, por ejemplo `Review current diff`, muestre el estado real de la sesión `ses_child`.
-
-## Ejemplo: subtask + sesión
-
-Estado interno:
-
-```ts
-children = {
-  "subtask:prt_1": {
-    id: "subtask:prt_1",
-    source: "subtask",
-    title: "Review current diff",
-    targetSessionID: "ses_child",
-    status: "running",
-  },
-  ses_child: {
-    id: "ses_child",
-    source: "session",
-    targetSessionID: "ses_child",
-    status: "done",
-    endedAt: "...",
-  },
-};
-```
-
-Fila visible esperada:
-
-```txt
-Review current diff · done
-```
-
-La sesión real aporta el estado terminal, pero la fila conserva el título más útil del subtask.
-
-## Ejemplo: wrapper técnico sin target
-
-Estado interno:
-
-```ts
-children = {
-  "tool:prt_task": {
-    id: "tool:prt_task",
-    source: "tool",
-    title: "task",
-    status: "running",
-  },
-  ses_other: {
-    id: "ses_other",
-    source: "session",
-    status: "running",
-  },
-};
-```
-
-Si no hay evidencia segura de que `tool:prt_task` corresponde a `ses_other`, el render no debe colapsarlos.
-
-Esto evita ocultar trabajo real por una suposición incorrecta.
-
-## Visibilidad de filas `done`
-
-El plugin no mantiene todas las finalizaciones visibles para siempre.
-
-Reglas generales:
-
-- `running` se mantiene visible;
-- `error` se mantiene visible;
-- `done` reciente se mantiene visible por feedback;
-- `done` viejo puede ocultarse;
-- si hay trabajo activo, se priorizan filas relacionadas con ese trabajo.
-
-Esto mantiene la sidebar útil y evita que se convierta en un historial largo.
-
-La sidebar puede relajar temporalmente los filtros de `done` con completed
-history. Cuando completed history está activo, las filas `done` viejas y las
-filas `done` no relacionadas con el trabajo activo vuelven a mostrarse después
-del collapse/dedupe normal. El statusline textual y el resumen de home conservan
-el filtrado por defecto.
-
-## Relación con poda de estado
-
-Ocultar una fila en render no significa borrarla inmediatamente del estado.
-
-Hay dos capas distintas:
-
-1. **Filtro de visibilidad** en `src/render.ts`.
-2. **Poda de estado** en `src/state.ts`, que conserva filas terminales hasta 3
-   días con un límite de 1.500 filas.
-
-El filtro decide qué ve el usuario ahora. La poda evita que el estado crezca indefinidamente.
-
-Ninguna de las dos debería reducir `totalExecuted`.
-
-Completed history solo muestra filas retenidas. No restaura filas que la poda de
-estado ya eliminó ni sesiones pasadas que las APIs de OpenCode no devuelven.
-
-## Render textual
-
-Además de la sidebar TUI, el proyecto puede producir un statusline textual.
-
-Ejemplo conceptual:
-
-```txt
-↳ 1 running · 1 done · 0 error · Σ 2 total · Review diff 00:42 · Tests 01:10
-```
-
-El render textual incluye:
-
-- cantidad de running;
-- cantidad de done visibles;
-- cantidad de error;
-- total ejecutado;
-- detalles compactos por child visible;
-- tokens/contexto cuando existen.
-
-## Formato de duración
-
-Las duraciones se formatean de forma compacta.
-
-| Duración        | Formato    |
-| --------------- | ---------- |
-| Menos de 1 hora | `MM:SS`    |
-| 1 hora o más    | `HH:MM:SS` |
-
-Ejemplos:
-
-```txt
-00:08
-04:31
-01:12:09
-```
-
-## Formato de tokens/contexto
-
-Cuando hay información disponible, el plugin puede mostrar tokens y uso de contexto.
-
-Ejemplos conceptuales:
-
-```txt
-1,500 tokens · 12.3% used
-1.5k ctx 12%
-```
-
-La disponibilidad depende de OpenCode. Si la información no aparece en eventos, TUI state, SQLite o logs, se omite.
-
-## Color
-
-El render textual puede usar ANSI colors.
-
-Se puede desactivar con:
-
-```sh
-NO_COLOR=1
-```
-
-O con:
-
-```sh
-OPENCODE_SUBAGENT_STATUSLINE_COLOR=0
-```
-
-La TUI usa su propio render visual, pero la normalización de estados/colores sigue siendo parte del modelo.
-
-## Estados agregados
-
-El resumen agregado se basa en filas visibles y total semántico.
-
-Ejemplo:
-
-```txt
-↳ 1 running · 0 done · 1 error · Σ 2 total
-```
-
-Importante:
-
-- `running`, `done` y `error` describen filas visibles o relevantes;
-- `Σ total` viene del contador semántico;
-- el total puede ser mayor que la cantidad de filas visibles actuales.
-
-## Casos donde ver menos filas es correcto
-
-### Caso A: tool + session
-
-```txt
-Estado:
-- tool:prt_task
-- ses_child
-
-Visible:
-- ses_child
-
-Total:
-- 1
-```
-
-El wrapper desaparece porque no aporta una fila humana adicional.
-
-### Caso B: subtask + session
-
-```txt
-Estado:
-- subtask:prt_1
-- ses_child
-
-Visible:
-- subtask enriquecido con datos de ses_child
-
-Total:
-- 1
-```
-
-Se conserva la fila con mejor título, pero se toma estado real de la sesión.
-
-### Caso C: done viejo
-
-```txt
-Estado:
-- ses_old done
-- ses_running running
-
-Visible:
-- ses_running
-
-Total:
-- conserva historial ejecutado
-```
-
-La finalización vieja se oculta para no ensuciar la vista.
-
-Con completed history activo en la sidebar, esa fila `done` vieja vuelve a ser
-visible si todavía está retenida en el estado.
-
-## Casos donde no colapsar es correcto
-
-### Caso A: wrapper ambiguo
-
-```txt
-- tool:prt_task sin target
-- ses_a
-- ses_b
-```
-
-No hay forma segura de saber a cuál sesión pertenece el wrapper. Se evita colapsar.
-
-### Caso B: múltiples IDs en output
-
-```txt
-output: "task_id: ses_a ... task_id: ses_b"
-```
-
-Si hay más de un candidato, el plugin no elige uno al azar.
-
-### Caso C: títulos genéricos
-
-Un título parecido no alcanza por sí solo para deduplicar si falta parent/message/target confiable.
-
-## Relación con la sidebar
-
-La sidebar TUI usa el resultado del render/derivación para mostrar filas humanas.
-
-Además, aplica reglas propias de UX:
-
-- mostrar solo subagentes de la sesión actual;
-- mantener globales el resumen de home y el render textual/status-file;
-- permitir foco y navegación;
-- abrir una sesión solo si hay `targetSessionID` navegable;
-- conservar scroll y estado expandido/colapsado.
-
-La deduplicación evita que la sidebar muestre wrappers técnicos como si fueran subagentes independientes.
-
-## Relación con tests
-
-Los tests de render protegen estos comportamientos:
-
-| Test                 | Garantía                                                      |
-| -------------------- | ------------------------------------------------------------- |
-| `src/render.test.ts` | Collapse entre sintéticos y sesiones reales.                  |
-| `src/render.test.ts` | No colapsar wrappers genéricos sin correlación.               |
-| `src/render.test.ts` | Mantener visibles `done` recientes.                           |
-| `src/render.test.ts` | Ocultar históricos no relacionados cuando hay trabajo activo. |
-| `src/render.test.ts` | Orden estable.                                                |
-| `src/render.test.ts` | Formato agregado y `NO_COLOR`.                                |
-
-También dependen de tests en:
-
-- `src/state.test.ts`, para conteo correcto;
-- `src/events.test.ts`, para target/correlación segura;
-- `src/reconcile.test.ts`, para cierres conservadores.
-
-## Checklist para cambios futuros
-
-Antes de tocar render o deduplicación, preguntate:
-
-- ¿Estoy ocultando una fila solo con evidencia segura?
-- ¿El wrapper técnico sigue sin contar como ejecución?
-- ¿El título visible sigue siendo el más útil para humanos?
-- ¿La sesión real sigue siendo navegable vía `targetSessionID`?
-- ¿Los errores siguen visibles?
-- ¿Los `done` recientes siguen dando feedback suficiente?
-- ¿El total semántico sigue independiente de la cantidad de filas visibles?
-- ¿Agregué o actualicé tests de render si cambié una regla visual?
-
-## Resumen
-
-El render es la capa que transforma evidencia técnica en una vista humana.
-
-Sus responsabilidades son:
-
-- evitar duplicados visuales;
-- preservar información útil;
-- ocultar ruido técnico;
-- mantener errores y actividad visibles;
-- mostrar finalizaciones recientes sin convertir la sidebar en historial;
-- mantener separado el total semántico de la cantidad de filas visibles.
-
-Esta separación es lo que permite que el plugin sea confiable aunque OpenCode emita la misma delegación como tool call, subtask y sesión real.
+- [Interfaz TUI](./07-interfaz-tui.md)
+- [Modelo de estado y contadores](./05-modelo-de-estado-y-contadores.md)
+- [Desarrollo y testing](./09-desarrollo-y-testing.md)

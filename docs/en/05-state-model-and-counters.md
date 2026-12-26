@@ -1,307 +1,95 @@
 # State model and counters
 
-The plugin's internal state lives in `src/state.ts`. Its job is to store subagent evidence, maintain invariants, and count real executions without duplicating technical wrappers.
+In OpenCode 2, the host owns session records, so the plugin keeps no shadow `StatuslineState`, writes no `state.json` or `status.txt`, and tracks no cumulative `totalExecuted` counter. Instead, `src/v2/` splits state into three small layers:
 
-Main idea:
+1. **Read-only session snapshots (`V2Session`)** projected from `context.data` on each refresh.
+2. **Two persisted UI preferences (`Prefs`)** stored through `context.storage.store("prefs", ...)`.
+3. **Ephemeral TUI signals** for focus, keyboard selection, pointer state, and clocks.
 
-> `children` stores what the plugin knows. `totalExecuted` counts real work. The UI may show fewer rows than the state stores.
+```txt
+context.data (host) ──▶ V2Session snapshot (read-only)
+                          ↓
+                    deriveStatus(session, now)   [src/v2/reconcile.ts]
+                          ↓
+              ┌───────────┴───────────┐
+              ▼                       ▼
+      Sidebar counters         Footer counters
+    (active family, uncapped:  (all sessions:
+     run, done, err, stale)     run via isBusy, done, err)
+```
 
-## Central state
+## `V2Session` snapshot
 
-The main state type is `StatuslineState`.
-
-Simplified shape:
+`src/v2/tui.tsx` maps host session objects into the structural `V2Session` type defined in `src/v2/reconcile.ts`:
 
 ```ts
-type StatuslineState = {
-  children: Record<string, ChildSessionState>
-  countedChildIDs: string[]
-  totalExecuted: number
-  updatedAt: string
+interface V2Session {
+  id: string;
+  parentID?: string;
+  title?: string;
+  agent?: string;
+  model?: { id: string; providerID: string; variant?: string };
+  location?: { directory: string };
+  outcome?: "succeeded" | "failed" | "interrupted";
+  live?: "idle" | "running";
+  tokens?: { input?: number; output?: number; total?: number };
+  time?: { created?: number; updated?: number; idle?: number };
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `children` | Map of known work items: real sessions, subtasks, and wrappers. |
-| `countedChildIDs` | Identities that already counted as execution. |
-| `totalExecuted` | Semantic total of real executions. |
-| `updatedAt` | Last derived state update. |
+Key details for contributors:
 
-## ChildSessionState
+- **Child identification**: only sessions with a truthy `parentID` enter the monitor. Every visible row corresponds to a real OpenCode 2 session ID (`id`).
+- **Live status**: `live` is populated separately from `context.data.session.status?.(id)` because `Session.Info` timestamps and `outcome` alone cannot tell whether a child is currently executing.
+- **Tokens**: `resolveTokensTotal` in `src/v2/format.ts` sums `tokens.input + tokens.output` when either field is a number (it does not use `tokens.total`).
+- **Timestamps**: `time.{created,updated,idle}` are raw epoch milliseconds.
 
-Each `children` entry represents an item related to delegated work.
+## Status derivation invariants (`deriveStatus`)
 
-Simplified shape:
+The full 5-step precedence order and marker table live in [Architecture](./03-architecture.md#how-child-session-state-is-worked-out). Four subtle rules in `src/v2/reconcile.ts` explain why `deriveStatus(session, now)` is written that way:
 
-```ts
-type ChildSessionState = {
-  id: string
-  parentID?: string
-  messageID?: string
-  targetSessionID?: string
-  source?: "session" | "subtask" | "tool"
-  status: "running" | "done" | "error"
-  title?: string
-  summary?: string
-  agent?: string
-  startedAt?: string
-  updatedAt?: string
-  endedAt?: string
-  elapsedMs?: number
-  color?: string
-  tokenState?: ChildTokenState
-}
-```
+- **Resumed children stay `running`**: a completed child session that is resumed keeps its previous `outcome` and `time.idle` while executing again. Checking `session.live === "running"` first ensures resumed children report `"running"`, count as busy, and keep their elapsed timer moving.
+- **Idle without `outcome` is `unknown`, never `stale`**: legacy rows or interrupted processes may report `live === "idle"` or carry `time.idle` without an `outcome`. Treating them as terminal `"unknown"` prevents reopened old sessions from showing false `stale` or `running` children.
+- **Time-based fallback is last**: `STALE_RUNNING_MS` (`10 * 60_000`, 10 minutes) applies only when `live` is `undefined` and neither `outcome` nor `time.idle` is set. It compares `now - (time.updated ?? time.created) > STALE_RUNNING_MS`, so a session exactly at the 10-minute boundary stays `"running"`.
+- **`isBusy` excludes `stale`**: `isBusy(session, now)` returns `true` only for `"running"`. Because `"stale"` is an activity-based guess, excluding it keeps stale rows from inflating the footer `run` count.
 
-## Sources
+## Live counters: sidebar vs home footer
 
-`source` is the key field for understanding behavior.
+Counters are derived directly from current host snapshots on each refresh; nothing is persisted or accumulated across deleted sessions.
 
-| Source | Represents | Example ID | Counts as execution |
+| Surface | Scope | Counted statuses | Omitted / hidden rules |
 | --- | --- | --- | --- |
-| `session` | Real OpenCode child session. | `ses_abc123` | Yes, once. |
-| `subtask` | Synthetic representation of a message part. | `subtask:prt_1` | May count as fallback. |
-| `tool` | Technical tool-call wrapper. | `tool:prt_2` | No. |
+| `<SidebarSubagents>` | `childrenOf(props.sessionID)` (all children of the active parent, **before** row capping) | `running` (`● <n> run`), `done` (`✓ <n> done`), `error` (`✕ <n> err`), `stale` (`◐ <n> stale`) | `stale` line renders only when `stale > 0`; `unknown` is not counted. Header and main counter line always render, even at `0`. |
+| `<FooterSummary>` | `allSubagents()` (all child sessions across OpenCode) | `running` via `isBusy` (`<n> run`), `done` (`<n> done`), `error` (`<n> err`) | Neither `stale` nor `unknown` is counted. The entire footer line is hidden when `busyCount + doneCount + failedCount === 0`. |
 
-Counters use this classification, not duration or visibility.
+Because sidebar counters run over uncapped `items()` while the list renders `visible()` (capped by `maxCandidates` to `MAX_DONE_ROWS = 3` terminal rows when `showCompleted` is `false`), `done` in the header can be larger than the number of visible `[✓]` rows.
 
-## Internal statuses
+## Persisted preferences (`Prefs`)
 
-The plugin reduces many possible statuses to three internal values:
+The OpenCode 2 plugin persists only two booleans through `context.storage.store<Prefs>("prefs", ...)`:
 
-```txt
-running | done | error
-```
+| Key | Default | Meaning | Changed by |
+| --- | --- | --- | --- |
+| `expanded` | `true` | Whether the child list is expanded under the sidebar counters. | Clicking the `Subagents` header, `h`/`l` while focused, or `Subagents: Toggle monitor`. |
+| `showCompleted` | `false` | When `false`, caps `done` + `unknown` rows at `MAX_DONE_ROWS` (`3`); when `true`, shows every child in the family. | `c` while focused, or `Subagents: Toggle completed history`. |
 
-| Status | Meaning |
-| --- | --- |
-| `running` | Evidence of active or pending work. |
-| `done` | Evidence of successful/idle completion. |
-| `error` | Evidence of error, cancellation, or failure. |
+Preference writes go through `mutatePrefs`, which ignores storage promise rejections (`.catch(() => {})`) so UI toggles do not throw if host storage fails.
 
-Color and elapsed duration are derived fields refreshed from state.
+## Ephemeral in-memory UI state
 
-## ID vs targetSessionID
+Everything else in `src/v2/tui.tsx` lives only in memory while the TUI runs:
 
-`id` identifies the internal state entry.
+- **`focused` (`false`)**: enables the bare-key list keymap layer (`j`, `k`, `enter`, `c`, `h`, `l`, `escape`).
+- **`selectedID` (`undefined`) and `lastIndex` (`0`)**: ID-anchored keyboard cursor maintained by `src/v2/selection.ts` (`selectionIndex`, `moveSelection`, `selectionTarget`). Tracking by session ID keeps the cursor on the same subagent when rows re-sort on refresh; `lastIndex` is the clamped fallback when that row leaves `visible()`. Both reset when `props.sessionID` changes.
+- **`hoveredID` (`undefined`) and `pressedID` (`undefined`)**: pointer state keyed by session ID so list refreshes do not drop hover highlights, and mouse release only navigates when it finishes on the same row where the press began.
+- **`tick` (`0`) and `now` (`Date.now()`)**: coalesced refresh counter and 1-second elapsed-time signal.
 
-`targetSessionID` identifies the real navigable session, when known.
+## Legacy `./runtime` (OpenCode 1)
 
-```ts
-{
-  id: "subtask:prt_1",
-  source: "subtask",
-  targetSessionID: "ses_child"
-}
-```
+The legacy OpenCode 1 `./runtime` export (`src/state.ts`) maintains `StatuslineState` (`children`, `countedChildIDs`, `totalExecuted`), reconciles `session`/`subtask`/`tool` sources, prunes terminal rows after 3 days / 1,500 entries, and persists `state.json` and `status.txt`. None of that code runs in `src/v2/`. See [Architecture](./03-architecture.md#legacy-runtime-export-opencode-1).
 
-That means:
+## Next reading
 
-- the internal item is still the subtask;
-- the associated real session is `ses_child`;
-- the UI can navigate to `ses_child`;
-- counters can reconcile toward `ses_child`;
-- rendering can merge real session data into the synthetic row.
-
-## Counting rules
-
-The plugin counts real executions, not events or rows.
-
-Rules:
-
-1. `source: "tool"` never increments `totalExecuted`.
-2. `source: "session"` increments once per real session.
-3. `source: "subtask"` may increment as fallback if no real session is associated yet.
-4. When a real session appears for an already-counted subtask, the counter reconciles without incrementing again.
-5. Repeated updates of the same child do not count again.
-
-## Why `tool` does not count
-
-A `tool:*` wrapper represents the technical call, not necessarily the real work.
-
-```txt
-tool:prt_task  -> task wrapper
-ses_child      -> real session created by that task
-```
-
-If both counted, one delegation would become two executions.
-
-Therefore:
-
-```txt
-tool:prt_task = evidence, not execution
-ses_child     = real execution
-```
-
-Even a wrapper with nonzero duration still does not count. The rule is based on `source`, not timing heuristics.
-
-## Real session counting
-
-When a real session arrives:
-
-```ts
-upsertRunningChild(state, {
-  id: "ses_child",
-  source: "session",
-  parentID: "ses_parent",
-  targetSessionID: "ses_child"
-})
-```
-
-The plugin:
-
-1. creates or updates `children["ses_child"]`;
-2. checks whether that identity was already counted;
-3. increments `totalExecuted` if it was not counted;
-4. records the identity in `countedChildIDs`.
-
-A later update for `ses_child` does not increment again.
-
-## Subtask fallback counting
-
-Sometimes a `subtask` appears before the real session.
-
-```txt
-subtask:prt_1 appears first
-ses_child appears later
-```
-
-Before the real session is known, the subtask may count as fallback:
-
-```ts
-countedChildIDs = ["subtask:prt_1"]
-totalExecuted = 1
-```
-
-When the real session appears and the subtask gets `targetSessionID`, the counter reconciles:
-
-```ts
-countedChildIDs = ["ses_child"]
-totalExecuted = 1
-```
-
-The total stays one because it is the same work.
-
-## Rekeying
-
-Rekeying changes the counted identity from a provisional ID to a stronger ID.
-
-```txt
-Before: countedChildIDs = ["subtask:prt_1"]
-After:  countedChildIDs = ["ses_child"]
-```
-
-This happens when:
-
-- a counted subtask gets `targetSessionID`;
-- a correlated real session appears;
-- loaded state is normalized.
-
-The goal is to keep `totalExecuted` correct and avoid duplicates.
-
-## Persistence
-
-State can be saved as JSON.
-
-Default path:
-
-```txt
-$XDG_RUNTIME_DIR/opencode-subagent-statusline/<instance>/state.json
-```
-
-If `XDG_RUNTIME_DIR` is absent, the system temp directory is used.
-
-`status.txt` lives next to `state.json` and contains runtime text output.
-
-Relevant variables:
-
-| Variable | Use |
-| --- | --- |
-| `OPENCODE_SUBAGENT_STATUSLINE_STATE` | Overrides the `state.json` path. |
-| `OPENCODE_SUBAGENT_STATUSLINE_INSTANCE` | Defines the instance name. |
-| `OPENCODE_SUBAGENT_STATUSLINE_PRESERVE_STATE=1` | Prevents runtime startup state clearing. |
-| `XDG_RUNTIME_DIR` | Default base for runtime state. |
-
-The TUI also persists auxiliary snapshots, but its main state is in memory while active.
-
-## Load normalization
-
-`loadState()` is defensive.
-
-If JSON is broken or missing, it returns an empty state.
-
-When loading persisted state, it normalizes counters to reduce inconsistencies:
-
-- avoids adding new `tool:*` wrappers to counts;
-- reconciles subtasks with known `targetSessionID`;
-- deduplicates equivalent identities;
-- preserves compatibility with historical data.
-
-Important: the project does not promise to repair every inflated counter from old versions. The priority is preventing new incorrect counts.
-
-## Derived fields and pruning
-
-State refresh recalculates fields such as:
-
-| Field | Source |
-| --- | --- |
-| `elapsedMs` | Difference between `startedAt` and `endedAt` or current time. |
-| `color` | Derived from `status`. |
-| `updatedAt` | Latest known update. |
-| tokens/context | Evidence from events, TUI state, SQLite, or logs. |
-
-Old terminal children may be pruned to avoid unbounded growth. Terminal rows are
-retained for up to 3 days with a 1,500-row cap. Pruning rows must not reduce
-`totalExecuted`.
-
-## Main mutation helpers
-
-| Helper | Responsibility |
-| --- | --- |
-| `createEmptyState()` | Create initial state. |
-| `upsertRunningChild()` | Create or update a running child. |
-| `markChildStatus()` | Mark a child as `done` or `error`. |
-| `upsertChildDetails()` | Merge title, summary, agent, tokens, and target. |
-| `refreshDerivedFields()` | Recalculate duration, color, pruning, and timestamps. |
-| `loadState()` | Load and normalize persisted state. |
-| `saveState()` | Save normalized state to disk. |
-
-## Example flow
-
-```ts
-children["tool:prt_task"] = { id: "tool:prt_task", source: "tool", status: "running" }
-countedChildIDs = []
-totalExecuted = 0
-
-children["subtask:prt_1"] = { id: "subtask:prt_1", source: "subtask", status: "running" }
-countedChildIDs = ["subtask:prt_1"]
-totalExecuted = 1
-
-children["ses_child"] = { id: "ses_child", source: "session", targetSessionID: "ses_child", status: "running" }
-children["subtask:prt_1"].targetSessionID = "ses_child"
-
-countedChildIDs = ["ses_child"]
-totalExecuted = 1
-```
-
-Rendering may show one visible row even though state keeps multiple evidence entries.
-
-## Invariants for future changes
-
-- A `tool:*` wrapper must not increment `totalExecuted`.
-- A real session must count exactly once.
-- A fallback-counted subtask must not duplicate when its real session appears.
-- `targetSessionID` must be used only with safe correlation.
-- State must tolerate invalid JSON and old data.
-- Pruning children must not change historical execution totals.
-- Counter changes should update `state`, `events`, and `render` tests as needed.
-
-## Related tests
-
-| File | Confirms |
-| --- | --- |
-| `src/state.test.ts` | Counting, rekeying, persistence, and normalization. |
-| `src/events.test.ts` | Target extraction and safe correlation. |
-| `src/render.test.ts` | Visual collapse without duplicate rows. |
-| `src/reconcile.test.ts` | Conservative stale-state closure. |
+- [Rendering and deduplication](./06-rendering-and-deduplication.md)
+- [Event flow](./04-event-flow.md)
+- [Testing strategy](../testing.md)
