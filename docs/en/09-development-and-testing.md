@@ -8,12 +8,12 @@ Practical rule:
 
 ## Requirements
 
-According to `CONTRIBUTING.md`, the project expects:
+According to `package.json` and `.github/workflows/ci.yml`, the project expects:
 
-- Node.js 22.13+
-- pnpm 9+
+- Node.js 22.13+ (`engines.node: ">=22.13"`)
+- pnpm 11.2.2 (`packageManager: "pnpm@11.2.2"`)
 
-Note: PR CI uses pnpm 10, while contribution docs say pnpm 9+. For normal development, use pnpm 9+ and respect the lockfile.
+Use the pnpm version declared in `package.json` and respect the lockfile.
 
 ## Local install
 
@@ -62,6 +62,7 @@ Package entrypoints:
 ```txt
 opencode-subagent-statusline
 opencode-subagent-statusline/tui
+opencode-subagent-statusline/server
 opencode-subagent-statusline/runtime
 ```
 
@@ -87,13 +88,18 @@ Deep visual TUI E2E automation is intentionally deferred to avoid brittle host-d
 | File | Validates |
 | --- | --- |
 | `src/events.test.ts` | Event parsing, ID extraction, correlation, malformed payload safety. |
+| `src/i18n.test.ts` | Locale detection and translation lookup for the legacy runtime. |
 | `src/state.test.ts` | State, counters, transitions, pruning, persistence, normalization. |
 | `src/render.test.ts` | Text rendering, collapse, visibility, duration, tokens, color/no-color. |
 | `src/reconcile.test.ts` | Status normalization, stale-running, backoff, fail-closed behavior. |
+| `src/subagent-classification.test.ts` | Legacy work-item classification (`real-execution`, `execution-proxy`, `invocation-wrapper`). |
 | `src/text-width.test.ts` | Terminal column width for CJK/full-width text, combining marks, and truncation. |
 | `src/v2/tui.test.ts` | OpenCode 2 TUI plugin registration, keymaps, slots, and preferences. |
 | `src/v2/reconcile.test.ts` | OpenCode 2 status reconciliation and resumed subagent transitions. |
 | `src/v2/format.test.ts` | OpenCode 2 formatting, durations, and labels. |
+| `src/v2/selection.test.ts` | OpenCode 2 ID-anchored keyboard cursor selection across list re-sorts. |
+| `src/v2/theme.test.ts` | OpenCode 2 semantic theme token resolution and hex fallbacks. |
+| `src/v2/server.test.ts` | OpenCode 2 `./server` export resolution, dependency isolation, and no-op `setup()`. |
 | `src/v2/peer-range.test.ts` | OpenCode 2 peer dependency range compatibility. |
 | `test/index.integration.test.ts` | Runtime plugin, `state.json`, `status.txt`, preserve-state, filesystem failures. |
 | `test/helpers/runtime-harness.ts` | Helpers for temp dirs, fixtures, env vars, and fake time. |
@@ -108,13 +114,13 @@ coverage: {
   provider: "v8",
   reporter: ["text", "lcov"],
   include: ["src/**/*.ts"],
-  exclude: ["src/**/*.test.ts", "src/v2/tui.tsx"],
+  exclude: ["src/**/*.test.ts", "src/tui.tsx"],
 }
 ```
 
 Important:
 
-> `src/v2/tui.tsx` is excluded from coverage. Do not claim the complete visual TUI is automatically covered.
+> `src/v2/tui.tsx` is outside coverage because `include: ["src/**/*.ts"]` only matches `.ts` files (`src/tui.tsx` in `exclude` is a leftover V1 path). Do not claim the complete visual TUI is automatically covered.
 
 Coverage focuses on deterministic `.ts` modules: events, state, render, reconcile, text width helpers, v2 helpers, and runtime.
 
@@ -288,7 +294,7 @@ PR workflow: `.github/workflows/ci.yml`.
 It runs:
 
 ```sh
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
 pnpm typecheck
 pnpm test
 ```

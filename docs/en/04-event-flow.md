@@ -1,362 +1,91 @@
 # Event flow
 
-The plugin converts variable OpenCode events into stable internal state. That conversion happens mostly in `src/events.ts`, then flows through `src/state.ts` and `src/render.ts`.
-
-Core rule:
-
-> An event is not displayed directly. It is first interpreted as evidence, then stored in state, and only then converted into a visible row.
-
-## Full flow
+In OpenCode 2, the host owns session history, child-session indexing, live status, and model catalogs. Because of that, `src/v2/tui.tsx` does not parse raw session/message events, run an API hydration pipeline, or read OpenCode's SQLite database. Instead, it treats `context.data` as the single source of truth and subscribes to `context.data.listen` purely as a change notification.
 
 ```txt
-OpenCode event
-  ↓
-applySubagentEvent(event, state)
-  ↓
-Evidence extraction
-  ↓
-StatuslineState mutation
-  ↓
-refreshDerivedFields(state)
-  ↓
-collapseSubagentWorkItems(state.children)
-  ↓
-Sidebar / home footer / status.txt
+OpenCode 2 host updates
+  ├─ context.data.listen(() => requestRefresh())   [coalesced: 200ms]
+  └─ parent session switch (props.sessionID)
+       ├─ clear selectedID, reset lastIndex = 0
+       ├─ context.data.session.sync(sessionID)     [fire-and-forget]
+       └─ requestRefresh()
+         ↓
+tick() signal bump
+  ├─ Sidebar: childrenOf(sessionID)
+  │    └─ session.family(id) → session.get(id) + session.status?.(id)
+  │         → toV2Session → filter(parentID) → sort(byPriority) → maxCandidates()
+  ├─ Footer: allSubagents()
+  │    └─ session.list() → session.status?.(id)
+  │         → toV2Session → filter(parentID) → counts
+  └─ Per-row model lookup:
+       └─ location.model.list(session.location) → modelLineFor()
+
+Local timer in <SidebarSubagents> (ELAPSED_TICK_MS = 1000)
+  └─ bumps now() so running durations tick without re-querying context.data
 ```
 
-## Events the plugin listens to
+## Change notifications and coalescing
 
-| Event | Main use |
-| --- | --- |
-| `session.created` | Detect a real child session. |
-| `session.updated` | Update child session data. |
-| `session.status` | Normalize a session status. |
-| `session.idle` | Mark a session as completed. |
-| `session.error` | Mark a session as failed. |
-| `message.updated` | Find completion evidence for subtasks. |
-| `message.part.updated` | Detect subtasks or `task`/`delegate` wrappers. |
-
-These events do not always have the same shape. `src/events.ts` therefore looks for data in several payload locations.
-
-## Case 1: a real session appears
-
-This is the direct path.
-
-```txt
-session.created
-  ↓
-extract sessionID + parentID
-  ↓
-create child source: "session"
-  ↓
-count one real execution
-  ↓
-sidebar can show it as running
-```
-
-Conceptual event:
+During `setup(context)`, `src/v2/tui.tsx` registers one host listener:
 
 ```ts
-{
-  type: "session.created",
-  properties: {
-    sessionID: "ses_child",
-    info: {
-      id: "ses_child",
-      parentID: "ses_parent"
-    }
-  }
-}
+const stopEvents = context.data.listen(() => {
+  requestRefresh();
+});
 ```
 
-Expected state:
-
-```ts
-children["ses_child"] = {
-  id: "ses_child",
-  source: "session",
-  parentID: "ses_parent",
-  targetSessionID: "ses_child",
-  status: "running"
-}
-```
-
-Because `source: "session"` represents real work, `totalExecuted` increases once.
-
-## Case 2: a `subtask` part appears
-
-Sometimes OpenCode exposes delegated work as a message part before exposing a real child session.
-
-```txt
-message.part.updated
-  ↓
-part kind/type = subtask
-  ↓
-create child id subtask:<partID>
-  ↓
-may count as provisional fallback
-  ↓
-reconcile if a real session appears later
-```
-
-Conceptual event:
-
-```ts
-{
-  type: "message.part.updated",
-  properties: {
-    sessionID: "ses_parent",
-    messageID: "msg_1",
-    part: {
-      id: "prt_1",
-      type: "subtask",
-      description: "Review current diff"
-    }
-  }
-}
-```
-
-Expected state:
-
-```ts
-children["subtask:prt_1"] = {
-  id: "subtask:prt_1",
-  source: "subtask",
-  parentID: "ses_parent",
-  messageID: "msg_1",
-  title: "Review current diff",
-  status: "running"
-}
-```
-
-A `subtask` is useful even before `targetSessionID` is known. It lets the plugin show early delegated work.
-
-## Case 3: a `task` or `delegate` wrapper appears
-
-OpenCode can emit message parts for tool calls. For this plugin, the important ones are `task` and `delegate`.
-
-```txt
-message.part.updated
-  ↓
-part tool = task/delegate
-  ↓
-create child id tool:<partID>
-  ↓
-source: "tool"
-  ↓
-does not count as execution
-  ↓
-provides status or target evidence
-```
-
-Conceptual event:
-
-```ts
-{
-  type: "message.part.updated",
-  properties: {
-    sessionID: "ses_parent",
-    messageID: "msg_1",
-    part: {
-      id: "prt_tool",
-      tool: "task",
-      state: "running",
-      description: "Run tests"
-    }
-  }
-}
-```
-
-Expected state:
-
-```ts
-children["tool:prt_tool"] = {
-  id: "tool:prt_tool",
-  source: "tool",
-  parentID: "ses_parent",
-  messageID: "msg_1",
-  title: "Run tests",
-  status: "running"
-}
-```
+It ignores the event payload and calls `requestRefresh()` immediately once during setup, then again whenever `context.data.listen` fires.
 
-This child may appear in state and provide evidence, but it **does not increment `totalExecuted`**.
+Because OpenCode can emit rapid bursts of updates while agents stream output, `requestRefresh()` throttles refreshes using `REFRESH_COALESCE_MS` (`200` ms): if fewer than `200` ms have passed since `lastRefreshAt`, the call returns early; otherwise it updates `lastRefreshAt` and increments the Solid `tick` signal.
 
-## Why wrappers do not count
+This is a leading-edge throttle (there is no trailing timer). If an update arrives right after a refresh and no further event follows immediately, the next `data.listen` notification or parent session sync triggers the next `tick()`.
 
-A `tool:*` wrapper is not necessarily a real execution. It may be only the technical representation of a call that later produces a real session.
+## Switching sessions and host sync
 
-If the plugin counted both wrapper and session, totals would be inflated.
+`<SidebarSubagents sessionID={input.sessionID} />` runs a `createEffect` whenever `props.sessionID` changes:
 
-| Source | Counts |
-| --- | --- |
-| `session` | Yes. |
-| `subtask` | Only as provisional fallback. |
-| `tool` | No. |
+1. **Reset the cursor**: if `activeSessionID` changed, it clears `selectedID` (`undefined`) and resets `lastIndex` to `0`, because a keyboard selection belongs to one parent session's child list.
+2. **Ask the host to sync**: it calls `context.data.session.sync(sessionID).catch(() => {})` so the host loads or refreshes that session family in the background.
+3. **Trigger a read**: it calls `requestRefresh()` so the sidebar immediately reflects whatever the host already has cached.
 
-## Correlating wrapper, subtask, and session
+There is no manual hydration loop or synthetic event replay: once `session.sync(sessionID)` populates the host store, `context.data.listen` wakes the plugin and the reactive memos recompute.
 
-The same delegated work can appear several times with different shapes:
+## Reading from `context.data`
 
-```txt
-1. message.part.updated -> tool:prt_tool
-2. message.part.updated -> subtask:prt_subtask
-3. session.created      -> ses_child
-```
+Both UI slots read `tick()` inside reactive `createMemo` blocks so every coalesced refresh recomputes their views from fresh host snapshots.
 
-The plugin tries to relate these pieces using evidence such as:
+| Read path | Host APIs called | Scope | Post-processing |
+| --- | --- | --- | --- |
+| `childrenOf(sessionID)` | `session.family(sessionID)`, `session.get(id)`, `session.status?.(id)` | Active session family (`<SidebarSubagents>`) | Maps via `toV2Session`, keeps entries with `parentID`, sorts with `byPriority`, then caps via `maxCandidates`. |
+| `allSubagents()` | `session.list()`, `session.status?.(id)` | All sessions (`<FooterSummary>`) | Maps via `toV2Session`, keeps entries with `parentID`, computes `running` (`isBusy`), `done`, and `error` counts. |
+| `modelLine(session)` | `location.model.list(session.location)` | One visible row with `session.model` | Resolves the display name and optional variant via `modelLineFor`, falling back to raw `model.id`. |
 
-- `targetSessionID`;
-- `parentID`;
-- `messageID`;
-- session IDs found in metadata;
-- session IDs parsed from output, for example `task_id: ses_...`;
-- title, description, or agent;
-- activity and timestamps.
+Why `parentID` is filtered: `session.family(sessionID)` includes the parent session itself, and `session.list()` includes root sessions. Filtering on `Boolean(session && session.parentID)` ensures only child sessions enter the monitor.
 
-If correlation is safe, rendering can show one row instead of three. If it is ambiguous, the plugin does not force it.
+Why `liveStatus` is optional: `context.data.session.status?.(sessionID)` is called with optional chaining and accepts only `"running"` or `"idle"`. Older or minimal hosts that omit `session.status` simply yield `undefined`, letting `deriveStatus` fall back to `outcome`, `time.idle`, or the stale timeout.
 
-## Target session
+## Local elapsed-time ticker
 
-`targetSessionID` is the real navigable session ID behind a synthetic row.
+Running subagent durations should update every second even when the host emits no new session events. `<SidebarSubagents>` maintains a local `now` signal updated on an interval of `ELAPSED_TICK_MS` (`1000` ms) and clears it with `onCleanup`.
 
-```ts
-children["subtask:prt_1"] = {
-  id: "subtask:prt_1",
-  source: "subtask",
-  targetSessionID: "ses_child"
-}
-```
+Only `metaFor(item, now())` reads `now()`, so ticking updates elapsed text without re-running `childrenOf()` or querying `context.data`.
 
-That means:
+## Defensive host boundaries and teardown
 
-- the visible row may keep the subtask title;
-- navigation can open `ses_child`;
-- terminal data from `ses_child` can be merged into the synthetic row;
-- the counter can reconcile toward the real session.
+Every call into `context.data` (`family`, `get`, `list`, `status`, `location.model.list`, `session.sync`) is wrapped in `try/catch` or `.catch(() => {})`. If a host call fails or is unavailable during startup, the monitor degrades to an empty list or `undefined` instead of breaking OpenCode.
 
-## Terminal states
+When OpenCode unloads the plugin, the cleanup callback returned by `setup()` tears everything down:
 
-Internal statuses are only:
+- calls `stopEvents?.()` to unsubscribe from `context.data.listen`;
+- calls `releaseSidebar?.()` and `releaseFooter?.()` to unmount both UI slots;
+- clears `state.context`, `state.prefs`, and `state.setPrefs` back to `null`.
 
-```txt
-running | done | error
-```
+## Legacy `./runtime` (OpenCode 1)
 
-`src/reconcile.ts` normalizes many OpenCode status words into those statuses.
+The OpenCode 1 event pipeline (subscribing to `session.*` and `message.*` events, classifying `session`/`subtask`/`tool` sources, and writing `state.json`/`status.txt`) exists only in the legacy `./runtime` export (`src/index.ts`, `src/events.ts`). See [Architecture](./03-architecture.md#legacy-runtime-export-opencode-1) for how it is isolated from `src/v2/`.
 
-| OpenCode | Internal status |
-| --- | --- |
-| `busy`, `running`, `pending`, `queued`, `working`, `compacting`, `retry` | `running` |
-| `idle`, `done`, `completed`, `complete`, `success`, `succeeded` | `done` |
-| `error`, `failed`, `failure`, `cancelled`, `canceled`, `aborted` | `error` |
+## Next reading
 
-Unknown words are treated as inconclusive.
-
-## Session-based completion
-
-A real session can finish through several paths:
-
-```txt
-session.idle  -> done
-session.error -> error
-session.status with terminal value -> done/error
-```
-
-When a session becomes terminal, `markChildStatus()` can also update synthetic rows whose `targetSessionID` points to that session.
-
-## Message-based completion
-
-Not all completion evidence arrives as a session event. It can also come from:
-
-- completed tool calls;
-- output containing `task_id`;
-- completed assistant messages;
-- error metadata;
-- hydration or reconciliation probes.
-
-This matters for synchronous flows where the real session is not exposed immediately or the technical wrapper is the first available signal.
-
-## Hydration
-
-The TUI does not depend only on live events.
-
-When navigating to a session, `src/tui.tsx` tries to hydrate previous subagents by querying OpenCode APIs for:
-
-- child sessions;
-- messages;
-- message parts;
-- session statuses.
-
-It then transforms that information into internal synthetic events and runs the normal pipeline.
-
-## Reconciling stale running items
-
-Some children can remain `running` when terminal evidence is missing.
-
-The plugin does not close them just because they are old. It first checks:
-
-1. live TUI state;
-2. OpenCode client session status;
-3. child messages;
-4. recent parent activity;
-5. stale-running threshold.
-
-Only safe candidates are closed.
-
-## Tokens and context
-
-Token/context data can come from several sources:
-
-- event payloads;
-- live TUI state;
-- OpenCode SQLite database;
-- recent logs.
-
-The plugin merges that evidence best-effort. If none exists, rows are shown without token/context details.
-
-## Fail-closed behavior
-
-General rule:
-
-> If there is not enough evidence to correlate, close, or deduplicate, the plugin does not invent a relationship.
-
-| Situation | Behavior |
-| --- | --- |
-| Output has multiple possible `ses_*` IDs | Do not pick one at random. |
-| Two identical subtasks exist in one message | Do not close one by assumption. |
-| Wrapper has no target and multiple sibling sessions exist | Do not backfill target. |
-| Session probe fails | Do not apply stale fallback. |
-| Status is unknown | Keep it inconclusive. |
-
-## Summary
-
-```txt
-Live or hydrated event
-  ↓
-Is it session, subtask, or tool?
-  ↓
-Is there parent/message/target/session evidence?
-  ↓
-Update state
-  ↓
-Normalize status/tokens/timestamps
-  ↓
-Reconcile counters if needed
-  ↓
-Render visible rows
-  ↓
-Show in TUI or status.txt
-```
-
-## Related files
-
-| File | What to inspect |
-| --- | --- |
-| `src/events.ts` | Event extraction and application. |
-| `src/state.ts` | Mutations, counters, and persistence. |
-| `src/reconcile.ts` | Normalization and conservative closure. |
-| `src/render.ts` | Final collapse and visibility. |
-| `src/tui.tsx` | Event subscriptions, hydration, and periodic maintenance. |
-| `src/events.test.ts` | Event and correlation cases. |
-| `src/reconcile.test.ts` | Fail-closed and stale-running cases. |
+- [State model and counters](./05-state-model-and-counters.md)
+- [Rendering and deduplication](./06-rendering-and-deduplication.md)
+- [Architecture](./03-architecture.md)

@@ -1,261 +1,127 @@
 # Architecture
 
-The plugin is organized around a pipeline: receive OpenCode events, normalize them into internal state, deduplicate technical representations, and render a useful TUI view.
+`opencode-subagent-statusline` 2.x is an OpenCode 2 TUI plugin built in `src/v2/`. Instead of parsing raw event logs or keeping its own shadow database of sessions, the plugin reads child sessions directly from the OpenCode 2 host (`context.data`), derives each child's status and display rows in pure modules, and mounts two Solid/OpenTUI UI slots.
 
 ```txt
-OpenCode
-  ├─ session events
-  ├─ message events
-  └─ part/tool-call events
+OpenCode 2 host
+  ├─ context.data.session.{family,get,list,status,sync}
+  ├─ context.data.location.model.list
+  ├─ context.data.listen (change signal)
+  ├─ context.theme (ResolvedTheme)
+  └─ context.storage.store ("prefs")
         ↓
-src/events.ts
+src/v2/tui.tsx  ──▶  src/v2/reconcile.ts  (deriveStatus, byPriority, maxCandidates)
+                ──▶  src/v2/format.ts     (labels, elapsed, tokens, model line, wrapLabel)
+                        └─ src/text-width.ts (terminal column width)
+                ──▶  src/v2/selection.ts  (ID-anchored keyboard cursor)
+                ──▶  src/v2/theme.ts      (theme token resolution + fallbacks)
         ↓
-src/state.ts
-        ↓
-src/render.ts
-        ↓
-┌──────────────────────┬──────────────────────┐
-│ src/tui.tsx          │ src/index.ts          │
-│ Main TUI plugin      │ Runtime plugin        │
-│ Sidebar / footer     │ state.json/status.txt │
-└──────────────────────┴──────────────────────┘
+  ├─ sidebar.content    → <SidebarSubagents /> + keymap layers
+  └─ home.footer.status → <FooterSummary />
 ```
-
-## Module map
-
-| File | Responsibility |
-| --- | --- |
-| `src/tui.tsx` | Main TUI plugin: slots, sidebar, footer, hydration, reconciliation, navigation, and lifecycle. |
-| `src/index.ts` | Runtime/file-based plugin: listens to events, persists state, and writes `status.txt`. |
-| `src/events.ts` | Converts OpenCode events into internal state mutations. |
-| `src/state.ts` | Defines the data model, counters, persistence, and mutation helpers. |
-| `src/render.ts` | Formats rows, collapses duplicates, filters visibility, and builds statusline text. |
-| `src/reconcile.ts` | Normalizes OpenCode statuses and safely closes stale `running` cases. |
-| `src/tui-commands.ts` | Registers commands and keybindings, especially `Alt+B`. |
-| `src/*.test.ts` | Unit tests for deterministic core behavior. |
-| `test/index.integration.test.ts` | Runtime plugin integration tests for filesystem persistence. |
 
 ## Entrypoints
 
-### TUI plugin
+`package.json` publishes four export paths backed by three bundles built by `tsup.config.ts`:
 
-Source: `src/tui.tsx`
+| Entrypoint | Source | Built output | Role |
+| --- | --- | --- | --- |
+| `opencode-subagent-statusline` (`.`) | `src/v2/index.ts` | `dist/tui.js` + `dist/tui.d.ts` | Main OpenCode 2 TUI plugin. |
+| `opencode-subagent-statusline/tui` | `src/v2/index.ts` | `dist/tui.js` + `dist/tui.d.ts` | Explicit alias for the OpenCode 2 TUI plugin. |
+| `opencode-subagent-statusline/server` | `src/v2/server.ts` | `dist/server.js` + `dist/server.d.ts` | No-op server stub for OpenCode 2's server role. |
+| `opencode-subagent-statusline/runtime` | `src/index.ts` | `dist/index.js` + `dist/index.d.ts` | Legacy OpenCode 1 file-based runtime (`state.json` / `status.txt`). |
 
-This is the package's main entrypoint:
+OpenCode 2's host plugin loader expects a single default export from `Plugin.define(...)` and rejects extra named exports on plugin entrypoints. Both `src/v2/index.ts` and `src/v2/server.ts` enforce this by exporting only `default`.
 
-```txt
-opencode-subagent-statusline
-opencode-subagent-statusline/tui
-```
+## Module map (`src/v2/`)
 
-Main responsibilities:
-
-- register the TUI plugin with id `subagent-statusline.tui`;
-- mount the UI with Solid/OpenTUI;
-- listen to relevant OpenCode events;
-- render the subagent sidebar;
-- render a bottom home summary;
-- register commands and shortcuts;
-- hydrate existing subagents when navigating between sessions;
-- reconcile stale `running` items;
-- persist auxiliary state snapshots.
-
-### Runtime plugin
-
-Source: `src/index.ts`
-
-Published as:
-
-```txt
-opencode-subagent-statusline/runtime
-```
-
-This is a lower-level mode. It does not render the TUI sidebar. Instead, it:
-
-1. initializes state paths;
-2. processes events;
-3. saves `state.json`;
-4. writes `status.txt` with text rendering.
-
-It is useful for understanding the project core because it uses the same event, state, and render pipeline without the visual `src/tui.tsx` layer.
-
-## Internal model
-
-The central state lives in `src/state.ts`.
-
-Simplified shape:
-
-```ts
-type StatuslineState = {
-  children: Record<string, ChildSessionState>;
-  countedChildIDs: string[];
-  totalExecuted: number;
-  updatedAt: string;
-};
-```
-
-Each child represents a unit of evidence related to delegated work:
-
-```ts
-type ChildSessionState = {
-  id: string;
-  parentID?: string;
-  targetSessionID?: string;
-  source?: "session" | "subtask" | "tool";
-  status: "running" | "done" | "error";
-  title?: string;
-  summary?: string;
-  agent?: string;
-  startedAt?: string;
-  endedAt?: string;
-  tokenState?: ChildTokenState;
-};
-```
-
-The detailed model is covered in [State model and counters](./05-state-model-and-counters.md), but the base rule is:
-
-> State stores evidence. Rendering decides what is visible. Counters decide what was real execution.
-
-## Sources: session, subtask, and tool
-
-The plugin must distinguish where each work item came from.
-
-| Source | Typical origin | Use |
-| --- | --- | --- |
-| `session` | OpenCode `session.*` events with a real child session. | Strongest source. Counts as real execution. |
-| `subtask` | Message parts describing a subtask. | Early/provisional fallback. |
-| `tool` | Tool calls such as `task` or `delegate`. | Status evidence; does not count as execution. |
-
-This split exists because OpenCode may first report a technical wrapper and reveal the real session later, or expose incomplete data across multiple events.
-
-## Event pipeline
-
-`src/events.ts` receives OpenCode events and decides whether they should affect state.
-
-| Event | Possible meaning |
+| File | Responsibility |
 | --- | --- |
-| `session.created` | A real child session appeared. |
-| `session.updated` | A session changed. |
-| `session.status` | A normalized session status changed. |
-| `session.idle` | The session became idle, usually `done`. |
-| `session.error` | The session failed. |
-| `message.updated` | May contain completion evidence for subtasks. |
-| `message.part.updated` | May represent subtasks or `task`/`delegate` wrappers. |
+| `src/v2/index.ts` | Package root (`.`) and `./tui` entrypoint; default-exports `src/v2/tui.tsx` without extra named exports. |
+| `src/v2/plugin-id.ts` | Defines `PLUGIN_ID = "subagent-monitor"` in its own module so `server.ts` can share it without importing OpenTUI or Solid. |
+| `src/v2/server.ts` | `./server` entrypoint; registers `PLUGIN_ID` via `@opencode/plugin` with an empty `setup()` so OpenCode 2's server process does not fall back to loading the TUI bundle. |
+| `src/v2/tui.tsx` | OpenCode 2 TUI plugin: `setup(context)`, event coalescing (`200ms`), persisted prefs (`expanded`, `showCompleted`), `<SidebarSubagents>`, `<FooterSummary>`, mouse interaction, and keymap layers. |
+| `src/v2/reconcile.ts` | Pure `V2Session` status derivation (`deriveStatus`, `isBusy`), priority sorting (`byPriority`), and completed-row capping (`maxCandidates`). |
+| `src/v2/format.ts` | Pure row formatting: status markers, titles with agent suffix, elapsed duration, compact token counts, model/variant lookup, and column-aware wrapping. |
+| `src/v2/selection.ts` | ID-anchored cursor tracking (`selectionIndex`, `moveSelection`, `selectionTarget`) so keyboard selection follows a subagent across list re-sorts. |
+| `src/v2/theme.ts` | Semantic `@opencode/theme` token resolution (`THEME_TOKENS`, `resolveColor`) with duck-typed RGBA detection and hex fallbacks. |
 
-`events.ts` does not render. Its job is to turn variable signals into consistent `StatuslineState` mutations.
+Shared helper outside `src/v2/`:
 
-## State and counters
+- `src/text-width.ts` — Terminal display-column width utilities (`textColumns`, `takeColumns`, `truncateToColumns`) for ASCII, CJK/full-width characters, emoji, and combining marks. Used by `src/v2/format.ts` and the legacy runtime.
 
-`src/state.ts` owns important invariants:
+## How child session state is worked out
 
-- create or update running children;
-- mark children as `done` or `error`;
-- merge title, summary, agent, target, and token details;
-- refresh durations and derived fields;
-- persist and load state;
-- prune old terminal children;
-- keep `totalExecuted` free of duplicates.
+OpenCode 2 exposes session rows with `time.{created,updated,idle}` timestamps, an optional terminal `outcome` (`succeeded | failed | interrupted`), and live run status via `context.data.session.status?.(id)` (`"running" | "idle"`).
 
-Critical rules:
+`src/v2/tui.tsx` maps each child session (entries with `parentID`) into a `V2Session` snapshot and passes it to `deriveStatus(session, now)` in `src/v2/reconcile.ts`. Status is resolved in strict precedence order:
 
-- `source: "tool"` wrappers do not increment counters;
-- real sessions count exactly once;
-- subtasks may count as fallback;
-- when a real session appears later, counts reconcile to that session;
-- state loaded from disk is normalized to avoid duplicate identities.
+1. **Missing session** → `unknown`.
+2. **Host live status is `running`** (`session.live === "running"`) → `running`. Live status overrides any previous `outcome` (for example, a completed child session that was resumed) and ignores how long it has been quiet.
+3. **Recorded `outcome`** → `done` when `outcome === "succeeded"`, or `error` when `outcome` is `"failed"` or `"interrupted"`.
+4. **Finished without outcome** (`session.live === "idle"` or `session.time?.idle !== undefined`) → `unknown`. Treated as terminal, never `stale`.
+5. **Time-based fallback** (only when the host does not expose live status and there is no `outcome` or `time.idle`): compares `now - (time.updated ?? time.created)` against `STALE_RUNNING_MS` (10 minutes). Strictly past 10 minutes → `stale`; otherwise → `running`.
 
-## Rendering
+| Derived status | Marker | Busy (`isBusy`) | Priority | Sidebar counter | Capped when history hidden |
+| --- | --- | --- | --- | --- | --- |
+| `running` | `[ ]` | Yes | 0 (first) | `run` | No |
+| `stale` | `[~]` | No | 1 | `stale` (shown only if > 0) | No |
+| `error` | `[x]` | No | 2 | `err` | No |
+| `done` | `[✓]` | No | 3 | `done` | Yes (max 3 total with `unknown`) |
+| `unknown` | `[-]` | No | 3 | Not counted | Yes (max 3 total with `done`) |
 
-`src/render.ts` does not simply print `state.children`.
+Sorting, capping, and elapsed time follow directly from `deriveStatus`:
 
-Before showing anything, it:
+- **Ordering (`byPriority`)**: active work first (`running` > `stale` > `error`), terminal rows last (`done` / `unknown`); ties break by most recent `time.updated` descending.
+- **Capping (`maxCandidates`)**: when `prefs.showCompleted` is `false`, all `running`, `stale`, and `error` rows remain visible while terminal rows (`done` and `unknown`) are capped at `3` (`MAX_DONE_ROWS`).
+- **Elapsed time (`elapsedFor`)**: ticks up to `now` (refreshed every `1000ms`) only while `deriveStatus` is `running`; for every other state it freezes at `time.idle ?? time.updated ?? now`.
 
-1. sorts by priority/recency;
-2. collapses duplicates;
-3. merges useful session data into synthetic rows when appropriate;
-4. filters old `done` rows;
-5. keeps errors and running items visible;
-6. builds the aggregate summary.
+## TUI lifecycle, slots, and interaction
 
-That is why there can be more children in state than visible rows in the UI.
+`src/v2/tui.tsx` registers `PLUGIN_ID` (`"subagent-monitor"`) with `Plugin.define` from `@opencode/plugin/tui`:
 
-## TUI runtime
+- **Preferences**: stored via `context.storage.store<Prefs>("prefs", { initial: { expanded: true, showCompleted: false } })`.
+- **Reactivity**: `context.data.listen` triggers a coalesced signal bump (`REFRESH_COALESCE_MS = 200`). Switching sessions triggers `context.data.session.sync(sessionID)` and resets the list cursor to the new parent session.
+- **UI slots**:
+  - `sidebar.content` mounts `<SidebarSubagents sessionID={input.sessionID} />`, showing children of the active session family (`context.data.session.family(sessionID)`), their counters, formatted labels (wrapped to 2 lines within `SIDEBAR_ROW_WIDTH = 34`), elapsed time, optional token totals (`tokens.input + tokens.output`), and optional model/variant lines resolved via `context.data.location.model.list(session.location)`.
+  - `home.footer.status` mounts `<FooterSummary />`, scanning `context.data.session.list()` across all sessions and displaying `↳ <run> run · <done> done · <err> err` when any count is non-zero.
+- **Mouse**: clicking the header toggles `expanded`; hovering highlights a row by session ID; a row navigates (`context.ui.router.navigate`) only when mouse down and mouse up occur on the same row.
+- **Keymap layers**: registered inside `<SidebarSubagents>` (not `setup()`) because `context.keymap.layer` reads Solid component context:
+  - Global layer (`mode: "global"`, priority `100`): `<leader>z` (`Toggle subagent list focus`) and two palette-only entries (`bind: false`): `Subagents: Toggle completed history` and `Subagents: Toggle monitor`.
+  - Base-mode list layer (default mode, `enabled: focused`, priority `100`): `j`, `k`, `enter`, `c`, `h`, `l`, `escape`. Bare keys are inactive when unfocused or while any modal/dialog is open.
+- **Theme colors**: `resolveColor` reads `context.theme` on each render so theme switches update immediately. RGBA objects are duck-typed (`buffer` typed array or array) rather than checked with `instanceof RGBA`, because the host can supply its own `@opentui/core` instance.
+- **Cleanup**: `setup()` returns a teardown function that stops `data.listen`, releases both UI slots, and clears plugin-scoped references.
 
-`src/tui.tsx` is the largest module because it integrates several OpenCode runtime concerns.
+## Build and configuration
 
-It handles initialization, visual slots, the sidebar, hydration, reconciliation, token/context best-effort loading, navigation, prompt focus preservation, and lifecycle cleanup.
+`tsup.config.ts` runs two ESM + `.d.ts` builds targeting `node22`:
 
-The sidebar shows subagents related to the current session only. Home summary and text/status-file rendering remain global across sessions. Rows are navigable only when a real `ses_*` target is known.
-
-## Reconciliation
-
-`src/reconcile.ts` contains helpers for interpreting OpenCode statuses and avoiding unsafe closures.
-
-| OpenCode | Internal status |
-| --- | --- |
-| `busy`, `running`, `pending`, `queued`, `working`, `compacting`, `retry` | `running` |
-| `idle`, `done`, `completed`, `complete`, `success`, `succeeded` | `done` |
-| `error`, `failed`, `failure`, `cancelled`, `canceled`, `aborted` | `error` |
-
-Unknown statuses are treated as inconclusive instead of guessed.
-
-## Commands and keybindings
-
-`src/tui-commands.ts` registers TUI commands.
-
-| Command | Action |
-| --- | --- |
-| `Subagents: Toggle sidebar section` | Enable or disable the subagent section. |
-| `Subagents: Focus sidebar list` | Move focus to the subagent list. |
-| `Subagents: Toggle completed history` | Toggle retained completed rows in the sidebar. |
-
-Main shortcut:
-
-```txt
-Alt+B
-```
-
-The plugin prefers the modern keymap API when available and falls back to the legacy command API otherwise.
-
-## Testing as architecture contract
-
-Tests document design decisions as much as they verify code.
-
-| Test | What it protects |
-| --- | --- |
-| `src/events.test.ts` | Event parsing, correlation, and fail-closed ambiguity handling. |
-| `src/state.test.ts` | Counters, persistence, normalization, and source rules. |
-| `src/render.test.ts` | Collapse, visibility, formatting, and aggregate summary. |
-| `src/reconcile.test.ts` | Status normalization and conservative reconciliation. |
-| `src/tui.test.ts` | Command/keybinding registration. |
-| `test/index.integration.test.ts` | Runtime plugin, state files, and error tolerance. |
-
-Current boundary: the full visual UI in `src/tui.tsx` does not have deep E2E coverage against the OpenCode/OpenTUI host.
-
-## Relevant configuration files
+1. `src/v2/index.ts` and `src/v2/server.ts` → `dist/tui.{js,d.ts}` and `dist/server.{js,d.ts}`, compiling JSX with `esbuild-plugin-solid` in Solid `universal` mode (`moduleName: "@opentui/solid"`) and marking host/runtime peers (`@opencode/plugin`, `@opencode/plugin/tui`, `@opencode/theme`, `@opentui/core`, `@opentui/solid`, `solid-js`) as external.
+2. `src/index.ts` → `dist/index.{js,d.ts}` for the legacy `./runtime` export.
 
 | File | Role |
 | --- | --- |
-| `package.json` | Package name, exports, scripts, peers, and release metadata. |
-| `tsup.config.ts` | Dual build: runtime and TUI. |
-| `tsconfig.json` | Base TypeScript config for source. |
-| `tsconfig.test.json` | TypeScript config for tests. |
-| `vitest.config.ts` | Vitest, coverage, and setup. |
-| `.github/workflows/ci.yml` | PR and `main` push CI: typecheck, tests, audit, and package checks. |
-| `.github/workflows/release.yml` | Stable tag-gated npm publication and GitHub Release notes. |
+| `package.json` | Package exports, scripts, Node `>=22.13`, `pnpm@11.2.2`, and OpenCode 2 / OpenTUI peer ranges. |
+| `tsup.config.ts` | Dual bundle config for V2 (`tui`, `server`) and legacy `./runtime` (`index`). |
+| `tsconfig.json` | Strict TypeScript config (`NodeNext`, `ES2022`, `jsxImportSource: "@opentui/solid"`). |
+| `tsconfig.test.json` | TypeScript config extending `tsconfig.json` for test files. |
+| `vitest.config.ts` | Vitest runner, `test/setup.ts`, and V8 coverage config. |
+| `.github/workflows/ci.yml` | PR and `main` checks: frozen install (`--ignore-scripts`), typecheck, tests, prod audit, pack dry-run, and clean npm peer-resolution checks. |
 
-## Important design decisions
+## Tests as architecture contract
 
-1. **Do not break OpenCode**: auxiliary operations are best-effort.
-2. **Do not force ambiguous correlations**: missing evidence stays unresolved.
-3. **Counters are semantic**: they count real work, not rows or events.
-4. **The TUI hydrates historical data**: it does not rely only on live events.
-5. **Tokens/context are optional**: they are shown only when evidence exists.
+Pure V2 modules and host boundaries are covered by co-located Vitest suites under `src/v2/` (`reconcile.test.ts`, `format.test.ts`, `selection.test.ts`, `theme.test.ts`, `server.test.ts`, `tui.test.ts`, `peer-range.test.ts`) plus `src/text-width.test.ts`. Full visual rendering against a live OpenCode/OpenTUI terminal is verified manually rather than with E2E snapshots.
+
+See [`docs/testing.md`](../testing.md) for the complete test map and commands.
+
+## Legacy `./runtime` export (OpenCode 1)
+
+`src/*.ts` (other than `src/text-width.ts`) and `opencode-subagent-statusline/runtime` (`dist/index.js`, built from `src/index.ts`) are the legacy OpenCode 1 file-based runtime. That path uses `@opencode-ai/plugin` (v1) to ingest V1 events (`src/events.ts`), maintain `StatuslineState` (`src/state.ts`, `src/reconcile.ts`, `src/subagent-classification.ts`), render text statuslines (`src/render.ts`, `src/i18n.ts`), and persist `state.json` and `status.txt`.
+
+`./runtime` is kept only for OpenCode 1 compatibility and file-based diagnostics; the OpenCode 2 plugin in `src/v2/` does not import or execute it. The legacy OpenCode 1 TUI plugin itself lives on branch `v1` (`opencode-subagent-statusline@1.3.1` / `@legacy`).
 
 ## Next reading
 
-Continue with:
-
-- [Event flow](./04-event-flow.md)
-- [State model and counters](./05-state-model-and-counters.md)
-- [Rendering and deduplication](./06-rendering-and-deduplication.md)
+- [Testing strategy](../testing.md)
+- [TUI interface](./07-tui-interface.md)
+- [Development and testing](./09-development-and-testing.md)

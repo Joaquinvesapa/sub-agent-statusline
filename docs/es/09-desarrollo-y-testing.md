@@ -8,12 +8,12 @@ La regla práctica:
 
 ## Requisitos
 
-Según `CONTRIBUTING.md`, el proyecto espera:
+Según `package.json` y `.github/workflows/ci.yml`, el proyecto espera:
 
-- Node.js 22.13+
-- pnpm 9+
+- Node.js 22.13+ (`engines.node: ">=22.13"`)
+- pnpm 11.2.2 (`packageManager: "pnpm@11.2.2"`)
 
-Nota: el CI de PR usa pnpm 10, mientras que la documentación de contribución pide pnpm 9+. Para desarrollo normal, usá pnpm 9+ y respetá el lockfile.
+Usa la versión de pnpm declarada en `package.json` y respeta el lockfile.
 
 ## Instalación local
 
@@ -64,6 +64,7 @@ El paquete publica estos entrypoints:
 ```txt
 opencode-subagent-statusline
 opencode-subagent-statusline/tui
+opencode-subagent-statusline/server
 opencode-subagent-statusline/runtime
 ```
 
@@ -93,13 +94,18 @@ La UI visual completa se deja fuera de E2E profundo por ahora para evitar tests 
 | Archivo                          | Qué valida                                                                          |
 | -------------------------------- | ----------------------------------------------------------------------------------- |
 | `src/events.test.ts`             | Parsing de eventos, extracción de IDs, correlación y tolerancia a payloads malformados. |
+| `src/i18n.test.ts`               | Detección de idioma y búsqueda de traducciones para el runtime legacy.              |
 | `src/state.test.ts`              | Estado, contadores, transiciones, poda, persistencia y normalización.               |
 | `src/render.test.ts`             | Render textual, collapse, visibilidad, duración, tokens y color/no-color.           |
 | `src/reconcile.test.ts`          | Normalización de estados, stale-running, backoff y fail-closed.                     |
+| `src/subagent-classification.test.ts` | Clasificación legacy de work items (`real-execution`, `execution-proxy`, `invocation-wrapper`). |
 | `src/text-width.test.ts`         | Ancho de columnas para texto CJK/full-width, marcas combinantes y truncado.         |
 | `src/v2/tui.test.ts`             | Registro del plugin TUI OpenCode 2, keymaps, slots y preferencias.                  |
 | `src/v2/reconcile.test.ts`       | Reconciliación de estados en OpenCode 2 y subagentes reanudados.                    |
 | `src/v2/format.test.ts`          | Formateo, duraciones y etiquetas en OpenCode 2.                                     |
+| `src/v2/selection.test.ts`       | Selección de cursor anclado por ID en OpenCode 2 al reordenar la lista.             |
+| `src/v2/theme.test.ts`           | Resolución de tokens semánticos de tema y fallbacks hexadecimales en OpenCode 2.    |
+| `src/v2/server.test.ts`          | Resolución del export `./server`, aislamiento de dependencias y `setup()` vacío.    |
 | `src/v2/peer-range.test.ts`      | Compatibilidad de rangos de peer dependencies para OpenCode 2.                      |
 | `test/index.integration.test.ts` | Plugin runtime, `state.json`, `status.txt`, preserve-state y errores de filesystem. |
 | `test/helpers/runtime-harness.ts`| Helpers para temp dirs, fixtures, env vars y fake time.                             |
@@ -114,13 +120,13 @@ coverage: {
   provider: "v8",
   reporter: ["text", "lcov"],
   include: ["src/**/*.ts"],
-  exclude: ["src/**/*.test.ts", "src/v2/tui.tsx"],
+  exclude: ["src/**/*.test.ts", "src/tui.tsx"],
 }
 ```
 
 Punto importante:
 
-> `src/v2/tui.tsx` está excluido de coverage. No digas que la TUI visual completa está cubierta por tests automáticos.
+> `src/v2/tui.tsx` queda fuera de coverage porque `include: ["src/**/*.ts"]` solo incluye archivos `.ts` (`src/tui.tsx` en `exclude` es una ruta residual de V1). No afirmes que la TUI visual completa está cubierta por tests automáticos.
 
 La cobertura actual se enfoca en módulos `.ts` determinísticos: eventos, estado, render, reconcile, helpers de ancho textual, helpers v2 y runtime.
 
@@ -304,7 +310,7 @@ El workflow de PR está en `.github/workflows/ci.yml`.
 Corre:
 
 ```sh
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
 pnpm typecheck
 pnpm test
 ```

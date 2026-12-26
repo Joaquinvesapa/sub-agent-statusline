@@ -1,176 +1,139 @@
 # Testing
 
-This project uses **Vitest** for automated tests and **@vitest/coverage-v8** for coverage reports. The goal is to keep the fast, deterministic behavior covered in tests while avoiding brittle host-driven TUI automation too early.
+This repository uses **Vitest** (`vitest.config.ts`) and **@vitest/coverage-v8** to verify the OpenCode 2 plugin in `src/v2/`, shared text-width utilities, and the legacy OpenCode 1 `./runtime` export. There is no linter; TypeScript (`tsc --noEmit`) is the static check.
+
+## Running checks
+
+Install dependencies with lifecycle scripts disabled:
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+```
+
+Run the standard verification commands:
+
+```sh
+pnpm run typecheck
+pnpm run test
+pnpm run build
+```
+
+Additional scripts defined in `package.json`:
+
+| Command | What it runs |
+| --- | --- |
+| `pnpm run test:watch` | `vitest` in watch mode. |
+| `pnpm run test:coverage` | `vitest run --coverage` (V8 text + lcov report). |
+| `pnpm run audit:prod` | `pnpm audit --prod --audit-level moderate`. |
+| `pnpm run pack:dry-run` | `pnpm pack --dry-run` (runs `prepack` / `tsup` build and lists tarball files). |
+
+Run a single test file while iterating:
+
+```sh
+pnpm exec vitest run src/v2/reconcile.test.ts
+```
 
 ## Strategy overview
 
-The suite has two layers:
+The suite has three parts:
 
-- **Unit tests** cover pure logic in `src/events.ts`, `src/state.ts`, `src/render.ts`, and focused helpers such as `src/text-width.ts`. These tests should be fast, table-friendly, and focused on behavior: parsed session data, state transitions, counters, formatting, terminal text width, and safe handling of malformed input.
-- **Runtime integration tests** cover `src/index.ts`, where the plugin touches the filesystem and OpenCode-style event handling. These tests instantiate the plugin against isolated temporary directories and assert persisted state/output.
+1. **OpenCode 2 plugin tests (`src/v2/*.test.ts`)** — Deterministic unit tests for status derivation, row formatting, cursor selection, theme token resolution, `./server` packaging invariants, OpenTUI peer ranges, and mocked TUI keymap/slot registration.
+2. **Shared helper tests (`src/text-width.test.ts`)** — Terminal column-width and truncation math used by both `src/v2/format.ts` and the legacy runtime.
+3. **Legacy `./runtime` tests (`src/*.test.ts`, `test/index.integration.test.ts`)** — Unit and filesystem integration tests protecting the OpenCode 1 `./runtime` compatibility layer (`src/index.ts`).
 
-Deep TUI and full OpenCode host end-to-end automation are intentionally deferred. The current priority is a reliable core runtime layer before adding expensive or brittle UI automation.
+Full terminal rendering inside a live OpenCode 2 / OpenTUI host is not automated in Vitest; visual changes to `src/v2/tui.tsx` are verified with a manual smoke test against a local build.
 
 ## Test file map
 
-| File                              | What it validates                                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/events.test.ts`              | Event parsing, session ID extraction, event-to-state updates, details/token normalization, and malformed event safety.                                             |
-| `src/state.test.ts`               | State invariants, counters, transitions, pruning, persistence helpers, environment path resolution, and detail merging.                                            |
-| `src/render.test.ts`              | Statusline rendering, visibility rules, collapse behavior, duration/token formatting, and color/no-color output semantics.                                         |
-| `src/text-width.test.ts`          | Terminal column width helpers for CJK/full-width text, combining marks, and truncation within display budgets.                                                     |
-| `test/index.integration.test.ts`  | Runtime plugin initialization, event handling, `state.json` persistence, `status.txt` writes, preserve-state behavior, malformed events, and write-failure safety. |
-| `test/helpers/runtime-harness.ts` | Reusable helpers for temp dirs, env overrides, fixtures, filesystem assertions, and fake-time setup.                                                               |
-| `test/setup.ts`                   | Global cleanup after each test: timers, mocks, selected env vars, and registered temp directories.                                                                 |
-| `test/fixtures/events/*.json`     | Canonical valid and malformed event payloads used by tests.                                                                                                        |
+### OpenCode 2 plugin (`src/v2/`)
 
-## Arrange / Act / Assert
+| File | What it covers |
+| --- | --- |
+| `src/v2/reconcile.test.ts` | `deriveStatus` precedence (live `running` over prior `outcome` for resumed children, `succeeded`/`failed`/`interrupted`, idle without outcome as `unknown`, 10-minute `stale` fallback), `isBusy`, `byPriority`, and `maxCandidates` capping. |
+| `src/v2/format.test.ts` | `formatDuration`, `tokensFor`, `statusMarker`, `labelFor`, `elapsedFor` (ticking vs frozen vs resumed vs clock skew), `metaFor`, `modelLineFor` (catalog lookup, provider matching, fallbacks, width limits), and `wrapLabel`. |
+| `src/v2/selection.test.ts` | `selectionIndex`, `moveSelection`, and `selectionTarget` across row reorders, removed rows, clamping, and empty lists. |
+| `src/v2/theme.test.ts` | `resolveColor` for all `THEME_TOKENS` against RGBA values, string colors, missing paths, invalid values, and throwing theme getters. |
+| `src/v2/server.test.ts` | `package.json` export resolution for `./server`, `.`, and `./tui`; static import check ensuring `server.ts` does not import `@opentui/*`, `solid-js`, or `tui`; and `serverPlugin` id + tolerant `setup()`. |
+| `src/v2/tui.test.ts` | Mounts `SidebarSubagents` with mocked `@opencode/plugin/tui` and inert JSX to verify `<leader>z` (without colliding with `alt+b`/`alt+left`/`ctrl+left`), palette-only actions without focus, and focus-gated base-mode list keys (`j`, `k`, `enter`, `c`, `h`, `l`, `escape`). |
+| `src/v2/peer-range.test.ts` | Checks `package.json` `peerDependencies` for `@opentui/core` and `@opentui/solid` accept shipped OpenCode 2 host versions and keep `<0.10.0` / `>=0.5.0` bounds. |
 
-Use the **Arrange / Act / Assert** pattern to keep tests readable:
+### Shared utilities
+
+| File | What it covers |
+| --- | --- |
+| `src/text-width.test.ts` | `textColumns`, `takeColumns`, and `truncateToColumns` for ASCII, CJK/full-width text, combining marks, and ellipsis budgets. |
+
+### Legacy `./runtime` (OpenCode 1) and harness
+
+| File | What it covers |
+| --- | --- |
+| `src/events.test.ts` | V1 event parsing, session/subtask/tool extraction, correlation, and malformed payload safety. |
+| `src/state.test.ts` | V1 `StatuslineState` transitions, semantic counters, rekeying, pruning, and `state.json` persistence/normalization. |
+| `src/render.test.ts` | V1 text statusline rendering, duplicate collapse, visibility filtering, and `NO_COLOR`. |
+| `src/reconcile.test.ts` | V1 status normalization and conservative stale-running reconciliation. |
+| `src/subagent-classification.test.ts` | V1 work-item classification (`real-execution`, `execution-proxy`, `invocation-wrapper`). |
+| `src/i18n.test.ts` | Locale detection and translation lookup used by the V1 runtime. |
+| `test/index.integration.test.ts` | Integration tests for `src/index.ts`: initialization, `state.json` and `status.txt` writes, preserve-state mode, malformed events, and filesystem write failures. |
+| `test/helpers/runtime-harness.ts` | Temp-dir creation, fixture loading, `state.json`/`status.txt` readers, `pathExists`, and `useFrozenTime`. |
+| `test/setup.ts` | Global `afterEach` cleanup restoring real timers, mocks, selected runtime env vars, and registered temp directories. |
+| `test/fixtures/events/*.json` | Canonical V1 event payloads (`malformed.json`, `session-created.json`, `tool-updated.json`). |
+
+## Writing tests
+
+Follow **Arrange / Act / Assert** and prefer semantic assertions over large snapshots.
+
+### Adding a V2 unit test
+
+Keep logic in pure modules (`reconcile.ts`, `format.ts`, `selection.ts`, `theme.ts`) and add cases to the co-located `src/v2/*.test.ts` file:
 
 ```ts
-it("persists a supported event", async () => {
-  // Arrange
-  const harness = await createRuntimeHarness();
-  const plugin = await SubagentStatusline(
-    {} as Parameters<typeof SubagentStatusline>[0],
-  );
-  const event = await readJsonFixture("session-created");
+it("prefers live running over a prior outcome for a resumed child", () => {
+  const row: V2Session = {
+    id: "ses_child",
+    parentID: "ses_parent",
+    live: "running",
+    outcome: "succeeded",
+    time: { created: 0, updated: 100, idle: 100 },
+  };
 
-  // Act
-  await plugin.event?.({ event } as never);
-
-  // Assert
-  const state = await readRuntimeState(harness.statePath);
-  expect(state.children.ses_child_1.status).toBe("running");
+  expect(deriveStatus(row, 2_000_000)).toBe("running");
 });
 ```
 
-Keep assertions semantic. Prefer checking meaningful counters, titles, statuses, file contents, or rendered text over snapshots of large objects.
+When testing registration or keymap wiring in `src/v2/tui.test.ts`, mock `@opencode/plugin/tui` and `@opentui/solid/jsx-dev-runtime` so the sidebar component can be invoked without mounting a terminal renderer.
 
-## Running tests
+### Adding a legacy `./runtime` test
 
-Install dependencies first with lifecycle scripts disabled by default:
+Only touch `src/*.test.ts` or `test/index.integration.test.ts` when maintaining the legacy OpenCode 1 `./runtime` export. Use `createRuntimeHarness()` from `test/helpers/runtime-harness.ts` so each test writes to an isolated temp directory cleaned up by `test/setup.ts`.
 
-```sh
-pnpm install --ignore-scripts
-```
+## Coverage boundaries and manual smoke testing
 
-Run the full suite once:
+`vitest.config.ts` collects V8 coverage over `src/**/*.ts` (excluding `src/**/*.test.ts`). Because `src/v2/tui.tsx` is a `.tsx` file, it is outside the `.ts` coverage glob; `src/v2/tui.test.ts` covers its keymap and slot wiring, while layout, theme rendering, and mouse behavior inside OpenCode 2 are checked manually:
 
-```sh
-pnpm test
-```
+1. Build the package (`pnpm run build`) and create a dev loader directory that re-exports `dist/tui.js` (OpenCode 2 resolves `<directory>/tui`):
 
-Run tests in watch mode while developing:
+   ```sh
+   mkdir -p /tmp/subagent-monitor-dev
+   echo 'export { default } from "/absolute/path/to/sub-agent-statusline/dist/tui.js";' \
+     > /tmp/subagent-monitor-dev/tui.js
+   ```
 
-```sh
-pnpm test:watch
-```
+2. Point `~/.config/opencode/cli.json` `"plugins"` at `"/tmp/subagent-monitor-dev"` and restart OpenCode.
+3. Run a subagent and verify sidebar rows, counters, elapsed ticks, model line, mouse click/hover, and keyboard controls (`<leader>z`, `j`/`k`, `Enter`, `c`, `h`/`l`, `Esc`).
 
-Generate coverage:
+## CI checks
 
-```sh
-pnpm test:coverage
-```
+`.github/workflows/ci.yml` runs on pull requests and pushes to `main` and `v1`:
 
-Run TypeScript checks:
+1. `pnpm install --frozen-lockfile --ignore-scripts`
+2. `pnpm typecheck`
+3. `pnpm test`
+4. `pnpm audit --prod --audit-level moderate`
+5. `pnpm pack --dry-run`
+6. Clean `npm install --dry-run` checks of the packed tarball against OpenCode 2 peer combinations (`latest`, `2.3`, `2.4`).
 
-```sh
-pnpm typecheck
-```
+## Troubleshooting
 
-## Adding a unit test
-
-1. Pick the module behavior you want to protect.
-2. Add or extend the co-located test file: `src/events.test.ts`, `src/state.test.ts`, `src/render.test.ts`, or another focused unit test such as `src/text-width.test.ts`.
-3. Arrange minimal inputs. Reuse existing helpers or fixtures only when they make the test clearer.
-4. Act by calling the public function under test.
-5. Assert behavior, not implementation details.
-
-Example shape:
-
-```ts
-it("renders an empty summary", () => {
-  const state = createEmptyState();
-
-  const output = renderStatusline(state);
-
-  expect(output).toContain("0 running");
-  expect(output).toContain("0 done");
-});
-```
-
-If a case depends on time, use `useFrozenTime(...)` from `test/helpers/runtime-harness.ts` or Vitest fake timers directly, and let `test/setup.ts` restore real timers after the test.
-
-## Adding a runtime integration test
-
-Runtime integration tests should live in `test/index.integration.test.ts` or another `test/*.integration.test.ts` file.
-
-Use the harness so each test gets isolated filesystem state:
-
-```ts
-it("writes runtime output after an event", async () => {
-  const harness = await createRuntimeHarness();
-  const plugin = await SubagentStatusline(
-    {} as Parameters<typeof SubagentStatusline>[0],
-  );
-  const event = await readJsonFixture("session-created");
-
-  await plugin.event?.({ event } as never);
-
-  expect(await readStatusText(harness.textPath)).toContain(
-    "Review auth changes",
-  );
-});
-```
-
-Useful helpers:
-
-- `createRuntimeHarness({ preserveState?: boolean })` creates a temp directory and sets the plugin env vars for that test.
-- `readJsonFixture(name)` loads `test/fixtures/events/<name>.json`.
-- `readRuntimeState(path)` reads persisted `state.json`.
-- `readStatusText(path)` reads persisted status text.
-- `pathExists(path)` checks filesystem output without throwing.
-- `useFrozenTime(isoTimestamp)` enables fake timers and pins the current time.
-
-Add new event fixtures under `test/fixtures/events/` when the same payload is useful across tests. Keep fixtures small and representative.
-
-## What not to test yet
-
-Do not add deep TUI/e2e automation for `src/tui.tsx` yet. Full OpenCode host automation, visual snapshots, and broad OpenTUI rendering assertions are deferred until the runtime layer and future TUI seams are stable.
-
-For now, prefer:
-
-- unit tests for pure formatting and state behavior;
-- integration tests for plugin runtime persistence and event handling;
-- manual smoke testing in OpenCode when changing the actual TUI surface.
-
-## Troubleshooting and gotchas
-
-### Fake timers
-
-If a test uses fake timers, make sure it is explicit in the Arrange step. `test/setup.ts` calls `vi.useRealTimers()` after each test, but a test should still avoid leaking timer state through shared module-level values.
-
-### Temporary directories
-
-Use `createRuntimeHarness()` instead of hard-coded paths. It registers temp directories for cleanup and points `OPENCODE_SUBAGENT_STATUSLINE_STATE` at an isolated `state.json`.
-
-### Environment variables
-
-The setup file restores the plugin-related env vars after each test. If you add a new env var that tests mutate, add it to `envKeys` in `test/setup.ts`.
-
-### Avoid brittle snapshots
-
-Snapshots can hide intent and break on harmless formatting changes. Prefer focused assertions like:
-
-```ts
-expect(output).toContain("1 running");
-expect(output).toContain("Review auth changes");
-```
-
-Use snapshots only when the whole rendered shape is the behavior being protected and the output is intentionally stable.
-
-### Write failures
-
-Integration tests can simulate filesystem write failures by making the expected state path a directory. Keep these tests small and assert that plugin event handling does not throw.
+- **Fake timers**: pass explicit `now` arguments to pure V2 helpers (`deriveStatus`, `elapsedFor`, `byPriority`) whenever possible; when fake timers are needed, use `useFrozenTime(...)` or `vi.useFakeTimers()` and let `test/setup.ts` restore real timers in `afterEach`.
+- **Environment variables**: `test/setup.ts` restores `NO_COLOR`, `XDG_RUNTIME_DIR`, and `OPENCODE_SUBAGENT_STATUSLINE_*` variables after each test. Add any new mutated env var to `envKeys` there.
+- **Experimental FFI warning**: running Vitest on recent Node versions may print an `ExperimentalWarning: FFI` notice when importing `@opentui/core` (for example in `src/v2/theme.test.ts`); this is expected and does not fail the suite.

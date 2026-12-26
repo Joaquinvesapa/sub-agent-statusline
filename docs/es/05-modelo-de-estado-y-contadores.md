@@ -1,379 +1,96 @@
 # Modelo de estado y contadores
 
-El estado interno del plugin vive en `src/state.ts`. Su trabajo es guardar evidencia sobre subagentes, mantener invariantes y contar ejecuciones reales sin duplicar wrappers técnicos.
+En OpenCode 2, el host es dueño de los registros de sesión, por lo que el plugin no mantiene un `StatuslineState` paralelo, no escribe `state.json` ni `status.txt`, ni acumula un contador `totalExecuted`. En su lugar, `src/v2/` divide el estado en tres capas pequeñas:
 
-La idea principal:
-
-> `children` guarda lo que el plugin sabe. `totalExecuted` cuenta trabajo real. La UI puede mostrar menos filas que las guardadas.
-
-## Estado central
-
-El estado principal se llama `StatuslineState`.
-
-Forma simplificada:
-
-```ts
-type StatuslineState = {
-  children: Record<string, ChildSessionState>;
-  countedChildIDs: string[];
-  totalExecuted: number;
-  updatedAt: string;
-};
-```
-
-| Campo             | Significado                                                         |
-| ----------------- | ------------------------------------------------------------------- |
-| `children`        | Mapa de work items conocidos: sesiones reales, subtasks y wrappers. |
-| `countedChildIDs` | Identidades que ya fueron contadas como ejecución.                  |
-| `totalExecuted`   | Total semántico de ejecuciones reales.                              |
-| `updatedAt`       | Última actualización derivada del estado.                           |
-
-## ChildSessionState
-
-Cada entrada de `children` representa un item relacionado con trabajo delegado.
-
-Forma simplificada:
-
-```ts
-type ChildSessionState = {
-  id: string;
-  parentID?: string;
-  messageID?: string;
-  targetSessionID?: string;
-  source?: "session" | "subtask" | "tool";
-  status: "running" | "done" | "error";
-  title?: string;
-  summary?: string;
-  agent?: string;
-  startedAt?: string;
-  updatedAt?: string;
-  endedAt?: string;
-  elapsedMs?: number;
-  color?: string;
-  tokenState?: ChildTokenState;
-};
-```
-
-## Sources
-
-El campo `source` es clave para entender el comportamiento del plugin.
-
-| Source    | Qué representa                                    | Ejemplo de ID   | Cuenta como ejecución       |
-| --------- | ------------------------------------------------- | --------------- | --------------------------- |
-| `session` | Sesión hija real de OpenCode.                     | `ses_abc123`    | Sí, una vez.                |
-| `subtask` | Representación sintética de una parte de mensaje. | `subtask:prt_1` | Puede contar como fallback. |
-| `tool`    | Wrapper técnico de una tool call.                 | `tool:prt_2`    | No.                         |
-
-El contador se basa en esta clasificación, no en duración ni visibilidad.
-
-## Estados internos
-
-El plugin reduce muchos estados posibles a tres estados internos:
+1. **Snapshots de sesión de solo lectura (`V2Session`)** proyectados desde `context.data` en cada refresco.
+2. **Dos preferencias de UI persistidas (`Prefs`)** guardadas mediante `context.storage.store("prefs", ...)`.
+3. **Señales efímeras de TUI** para foco, selección por teclado, puntero y relojes.
 
 ```txt
-running | done | error
+context.data (host) ──▶ snapshot V2Session (solo lectura)
+                          ↓
+                    deriveStatus(session, now)   [src/v2/reconcile.ts]
+                          ↓
+              ┌───────────┴───────────┐
+              ▼                       ▼
+     Contadores en sidebar    Contadores en footer
+    (familia activa, sin      (todas las sesiones:
+     límite: run, done,        run vía isBusy, done, err)
+     err, stale)
 ```
 
-| Estado    | Significado                                     |
-| --------- | ----------------------------------------------- |
-| `running` | Hay evidencia de trabajo activo o pendiente.    |
-| `done`    | Hay evidencia de finalización exitosa/inactiva. |
-| `error`   | Hay evidencia de error, cancelación o fallo.    |
+## Snapshot `V2Session`
 
-El color y la duración son campos derivados. Se actualizan al refrescar el estado.
-
-## Diferencia entre ID y targetSessionID
-
-`id` identifica la entrada interna del estado.
-
-`targetSessionID` identifica la sesión real navegable, si se conoce.
-
-Ejemplo:
+`src/v2/tui.tsx` proyecta los objetos de sesión del host hacia el tipo estructural `V2Session` definido en `src/v2/reconcile.ts`:
 
 ```ts
-{
-  id: "subtask:prt_1",
-  source: "subtask",
-  targetSessionID: "ses_child"
+interface V2Session {
+  id: string;
+  parentID?: string;
+  title?: string;
+  agent?: string;
+  model?: { id: string; providerID: string; variant?: string };
+  location?: { directory: string };
+  outcome?: "succeeded" | "failed" | "interrupted";
+  live?: "idle" | "running";
+  tokens?: { input?: number; output?: number; total?: number };
+  time?: { created?: number; updated?: number; idle?: number };
 }
 ```
 
-Esto significa:
+Detalles clave para contribuidores:
 
-- el item interno sigue siendo el subtask;
-- la sesión real asociada es `ses_child`;
-- la UI puede navegar a `ses_child`;
-- los contadores pueden reconciliarse hacia `ses_child`;
-- el render puede fusionar datos de la sesión real en la fila sintética.
+- **Identificación de hijas**: solo las sesiones con un `parentID` definido entran al monitor. Cada fila visible corresponde a un ID de sesión real de OpenCode 2 (`id`).
+- **Estado vivo**: `live` se completa por separado con `context.data.session.status?.(id)` porque los timestamps y `outcome` de `Session.Info` por sí solos no indican si una hija sigue ejecutándose.
+- **Tokens**: `resolveTokensTotal` en `src/v2/format.ts` suma `tokens.input + tokens.output` cuando al menos uno es numérico (no lee `tokens.total`).
+- **Marcas de tiempo**: `time.{created,updated,idle}` son milisegundos epoch crudos.
 
-## Regla de conteo
+## Invariantes de derivación de estado (`deriveStatus`)
 
-El plugin cuenta ejecuciones reales, no eventos ni filas.
+La tabla completa de precedencia de 5 pasos y marcadores está en [Arquitectura](./03-arquitectura.md#cómo-se-calcula-el-estado-de-una-sesión-hija). Cuatro reglas sutiles en `src/v2/reconcile.ts` explican por qué `deriveStatus(session, now)` está diseñado así:
 
-Reglas:
+- **Las hijas reanudadas siguen en `running`**: una sesión hija completada que se reanuda conserva su `outcome` y `time.idle` previos mientras vuelve a ejecutarse. Verificar `session.live === "running"` primero garantiza que reporte `"running"`, cuente como activa y retome el avance del temporizador.
+- **Inactiva sin `outcome` es `unknown`, nunca `stale`**: filas antiguas o procesos interrumpidos pueden reportar `live === "idle"` o tener `time.idle` sin `outcome`. Tratarlas como `"unknown"` terminal evita inventar subagentes `stale` o `running` al reabrir sesiones viejas.
+- **El fallback por tiempo es el último recurso**: `STALE_RUNNING_MS` (`10 * 60_000`, 10 minutos) aplica solo cuando `live` es `undefined` y no existen `outcome` ni `time.idle`. Compara `now - (time.updated ?? time.created) > STALE_RUNNING_MS`, por lo que exactamente en el límite de 10 minutos permanece en `"running"`.
+- **`isBusy` excluye `stale`**: `isBusy(session, now)` devuelve `true` solo para `"running"`. Como `"stale"` es una inferencia basada en inactividad, excluirlo evita inflar el contador `run` del footer.
 
-1. `source: "tool"` nunca incrementa `totalExecuted`.
-2. `source: "session"` incrementa una vez por sesión real.
-3. `source: "subtask"` puede incrementar como fallback si no hay sesión real asociada.
-4. Cuando aparece una sesión real para un subtask ya contado, el contador se reconcilia sin incrementar de nuevo.
-5. Las actualizaciones repetidas del mismo child no vuelven a contar.
+## Contadores en vivo: sidebar vs footer de inicio
 
-## Por qué `tool` no cuenta
+Los contadores se calculan directamente desde los snapshots actuales del host en cada refresco; no se persiste ni acumula nada sobre sesiones eliminadas.
 
-Un wrapper `tool:*` representa la llamada técnica, no necesariamente el trabajo real.
+| Superficie | Alcance | Estados contados | Reglas de omisión y visibilidad |
+| --- | --- | --- | --- |
+| `<SidebarSubagents>` | `childrenOf(props.sessionID)` (todas las hijas de la sesión padre activa, **antes** del límite de filas) | `running` (`● <n> run`), `done` (`✓ <n> done`), `error` (`✕ <n> err`), `stale` (`◐ <n> stale`) | La línea `stale` solo aparece cuando `stale > 0`; `unknown` no se cuenta. El encabezado y la línea principal siempre se muestran, incluso en `0`. |
+| `<FooterSummary>` | `allSubagents()` (todas las sesiones hijas en OpenCode) | `running` vía `isBusy` (`<n> run`), `done` (`<n> done`), `error` (`<n> err`) | No cuenta `stale` ni `unknown`. Toda la línea se oculta cuando `busyCount + doneCount + failedCount === 0`. |
 
-Ejemplo:
+Como los contadores de la sidebar operan sobre `items()` sin recorte mientras la lista muestra `visible()` (limitado por `maxCandidates` a `MAX_DONE_ROWS = 3` filas terminales cuando `showCompleted` es `false`), el valor de `done` en el encabezado puede ser mayor que la cantidad de filas `[✓]` visibles.
 
-```txt
-tool:prt_task  -> wrapper de task
-ses_child      -> sesión real creada por esa task
-```
+## Preferencias persistidas (`Prefs`)
 
-Si ambos contaran, una sola delegación aparecería como dos ejecuciones.
+El plugin de OpenCode 2 solo persiste dos booleanos mediante `context.storage.store<Prefs>("prefs", ...)`:
 
-Por eso:
+| Clave | Valor por defecto | Significado | Cómo cambia |
+| --- | --- | --- | --- |
+| `expanded` | `true` | Indica si la lista de hijas está desplegada debajo de los contadores. | Clic en el encabezado `Subagents`, `h`/`l` con foco o `Subagents: Toggle monitor`. |
+| `showCompleted` | `false` | En `false`, limita las filas `done` + `unknown` a `MAX_DONE_ROWS` (`3`); en `true`, muestra todas las hijas de la familia. | `c` con foco o `Subagents: Toggle completed history`. |
 
-```txt
-tool:prt_task = evidencia, no ejecución
-ses_child     = ejecución real
-```
+Las escrituras pasan por `mutatePrefs`, que descarta rechazos de la promesa de almacenamiento (`.catch(() => {})`) para que los controles de UI no lancen errores si el almacenamiento del host falla.
 
-Incluso si el wrapper tiene duración mayor a cero, sigue sin contar. La regla se basa en `source`, no en heurísticas de tiempo.
+## Estado efímero en memoria
 
-## Conteo de sesiones reales
+El resto del estado en `src/v2/tui.tsx` vive únicamente en memoria mientras la TUI está abierta:
 
-Cuando llega una sesión real:
+- **`focused` (`false`)**: habilita la capa de teclas simples de la lista (`j`, `k`, `enter`, `c`, `h`, `l`, `escape`).
+- **`selectedID` (`undefined`) y `lastIndex` (`0`)**: cursor de teclado anclado por ID que gestiona `src/v2/selection.ts` (`selectionIndex`, `moveSelection`, `selectionTarget`). Seguir el ID de sesión evita que el cursor salte a otro subagente cuando la lista se reordena al refrescar; `lastIndex` actúa como respaldo acotado si esa fila desaparece de `visible()`. Ambos se reinician al cambiar `props.sessionID`.
+- **`hoveredID` (`undefined`) y `pressedID` (`undefined`)**: estado del puntero indexado por ID de sesión para que los refrescos no pierdan el resaltado al pasar el cursor y la navegación ocurra solo si el botón se suelta sobre la misma fila donde se presionó.
+- **`tick` (`0`) y `now` (`Date.now()`)**: contador de refresco agrupado y señal de reloj de 1 segundo.
 
-```ts
-upsertRunningChild(state, {
-  id: "ses_child",
-  source: "session",
-  parentID: "ses_parent",
-  targetSessionID: "ses_child",
-});
-```
+## Export legacy `./runtime` (OpenCode 1)
 
-El plugin:
+El export legacy `./runtime` de OpenCode 1 (`src/state.ts`) mantiene `StatuslineState` (`children`, `countedChildIDs`, `totalExecuted`), reconcilia fuentes `session`/`subtask`/`tool`, poda filas terminales a los 3 días / 1.500 entradas y persiste `state.json` y `status.txt`. Nada de ese código se ejecuta en `src/v2/`. Consulta [Arquitectura](./03-arquitectura.md#export-legacy-runtime-opencode-1).
 
-1. crea o actualiza `children["ses_child"]`;
-2. verifica si esa identidad ya fue contada;
-3. si no fue contada, suma `totalExecuted`;
-4. agrega la identidad a `countedChildIDs`.
+## Siguiente lectura
 
-Resultado conceptual:
-
-```ts
-countedChildIDs = ["ses_child"];
-totalExecuted = 1;
-```
-
-Si llega otra actualización de `ses_child`, no vuelve a sumar.
-
-## Conteo fallback de subtasks
-
-A veces aparece un `subtask` antes que la sesión real.
-
-```txt
-subtask:prt_1 aparece primero
-ses_child aparece después
-```
-
-Mientras no se conozca la sesión real, el subtask puede contar como fallback. Esto permite representar trabajo real aunque OpenCode todavía no haya expuesto `ses_*`.
-
-Estado inicial:
-
-```ts
-countedChildIDs = ["subtask:prt_1"];
-totalExecuted = 1;
-```
-
-Después aparece la sesión real:
-
-```ts
-children["subtask:prt_1"].targetSessionID = "ses_child";
-children["ses_child"] = { source: "session", id: "ses_child" };
-```
-
-El contador se reconcilia:
-
-```ts
-countedChildIDs = ["ses_child"];
-totalExecuted = 1;
-```
-
-El total no sube a dos porque se trata del mismo trabajo.
-
-## Rekeying
-
-El rekeying es el proceso de cambiar la identidad contada desde una identidad provisional hacia una identidad más fuerte.
-
-Ejemplo:
-
-```txt
-Antes:   countedChildIDs = ["subtask:prt_1"]
-Después: countedChildIDs = ["ses_child"]
-```
-
-Esto pasa cuando:
-
-- un subtask contado obtiene `targetSessionID`;
-- aparece una sesión real correlacionada;
-- el estado cargado desde disco se normaliza.
-
-El objetivo es mantener `totalExecuted` correcto y evitar duplicados.
-
-## Persistencia
-
-El estado puede guardarse como JSON.
-
-Por defecto, las rutas se resuelven con:
-
-```txt
-$XDG_RUNTIME_DIR/opencode-subagent-statusline/<instance>/state.json
-```
-
-Si `XDG_RUNTIME_DIR` no existe, se usa el tempdir del sistema.
-
-También existe `status.txt` junto a `state.json` para el render textual del runtime plugin.
-
-Variables relevantes:
-
-| Variable                                        | Uso                                                |
-| ----------------------------------------------- | -------------------------------------------------- |
-| `OPENCODE_SUBAGENT_STATUSLINE_STATE`            | Sobrescribe la ruta de `state.json`.               |
-| `OPENCODE_SUBAGENT_STATUSLINE_INSTANCE`         | Define el nombre de instancia.                     |
-| `OPENCODE_SUBAGENT_STATUSLINE_PRESERVE_STATE=1` | Evita limpiar estado al iniciar el runtime plugin. |
-| `XDG_RUNTIME_DIR`                               | Base por defecto para estado runtime.              |
-
-La TUI también puede persistir snapshots auxiliares, pero su estado principal vive en memoria mientras el plugin está activo.
-
-## Normalización al cargar estado
-
-`loadState()` es defensivo.
-
-Si el JSON está roto o no existe, vuelve a un estado vacío.
-
-Además, al cargar estado persistido, normaliza contadores para reducir inconsistencias:
-
-- evita agregar wrappers `tool:*` nuevos al conteo;
-- reconcilia subtasks con `targetSessionID` conocido;
-- deduplica identidades equivalentes;
-- mantiene compatibilidad con datos históricos.
-
-Importante: el proyecto no promete reparar todos los contadores inflados de versiones viejas. La prioridad es evitar nuevos conteos incorrectos.
-
-## Campos derivados
-
-Al refrescar estado, el plugin recalcula o normaliza campos como:
-
-| Campo           | Origen                                                      |
-| --------------- | ----------------------------------------------------------- |
-| `elapsedMs`     | Diferencia entre `startedAt` y `endedAt` o tiempo actual.   |
-| `color`         | Derivado de `status`.                                       |
-| `updatedAt`     | Último cambio conocido.                                     |
-| tokens/contexto | Evidencia mezclada desde eventos, TUI state, SQLite o logs. |
-
-También poda filas terminales viejas para evitar crecimiento indefinido.
-
-## Poda de hijos terminales
-
-El estado conserva hijos `done` o `error` durante un tiempo limitado: hasta 3
-días, con un límite de 1.500 filas terminales.
-
-El objetivo:
-
-- que el usuario vea completions recientes;
-- evitar que el estado crezca sin límite;
-- preservar `totalExecuted` aunque algunas filas terminales se poden.
-
-La poda de filas no implica reducir `totalExecuted`.
-
-## Mutaciones principales
-
-| Helper                   | Responsabilidad                                   |
-| ------------------------ | ------------------------------------------------- |
-| `createEmptyState()`     | Crear estado inicial.                             |
-| `upsertRunningChild()`   | Crear o actualizar un child como `running`.       |
-| `markChildStatus()`      | Marcar child como `done` o `error`.               |
-| `upsertChildDetails()`   | Mezclar título, resumen, agente, tokens y target. |
-| `refreshDerivedFields()` | Recalcular duración, color, poda y timestamps.    |
-| `loadState()`            | Cargar y normalizar estado persistido.            |
-| `saveState()`            | Guardar estado normalizado en disco.              |
-
-## Ejemplo completo
-
-### 1. Llega wrapper técnico
-
-```ts
-children["tool:prt_task"] = {
-  id: "tool:prt_task",
-  source: "tool",
-  status: "running",
-};
-
-countedChildIDs = [];
-totalExecuted = 0;
-```
-
-### 2. Llega subtask provisional
-
-```ts
-children["subtask:prt_1"] = {
-  id: "subtask:prt_1",
-  source: "subtask",
-  status: "running",
-};
-
-countedChildIDs = ["subtask:prt_1"];
-totalExecuted = 1;
-```
-
-### 3. Aparece sesión real
-
-```ts
-children["ses_child"] = {
-  id: "ses_child",
-  source: "session",
-  targetSessionID: "ses_child",
-  status: "running",
-};
-
-children["subtask:prt_1"].targetSessionID = "ses_child";
-```
-
-### 4. Se reconcilia el conteo
-
-```ts
-countedChildIDs = ["ses_child"];
-totalExecuted = 1;
-```
-
-### 5. Termina la sesión
-
-```ts
-children["ses_child"].status = "done";
-children["subtask:prt_1"].status = "done";
-```
-
-El render puede mostrar una sola fila visible, aunque el estado conserve varias evidencias.
-
-## Invariantes que debe respetar cualquier cambio
-
-Cuando modifiques este proyecto, verificá estas reglas:
-
-- Un wrapper `tool:*` no debe incrementar `totalExecuted`.
-- Una sesión real debe contar una sola vez.
-- Un subtask contado como fallback no debe duplicarse cuando aparece su sesión real.
-- `targetSessionID` debe usarse solo cuando la correlación sea segura.
-- El estado debe tolerar JSON inválido o datos viejos.
-- La poda de hijos no debe alterar el total histórico ejecutado.
-- Los tests de `state`, `events` y `render` deben cubrir cualquier cambio de conteo.
-
-## Tests relacionados
-
-| Archivo                 | Qué confirma                                              |
-| ----------------------- | --------------------------------------------------------- |
-| `src/state.test.ts`     | Reglas de conteo, rekeying, persistencia y normalización. |
-| `src/events.test.ts`    | Extracción de targets y correlación segura.               |
-| `src/render.test.ts`    | Collapse visual sin duplicar filas.                       |
-| `src/reconcile.test.ts` | Cierre conservador de estados viejos.                     |
+- [Renderizado y deduplicación](./06-renderizado-y-deduplicacion.md)
+- [Flujo de eventos](./04-flujo-de-eventos.md)
+- [Estrategia de testing](../testing.md)

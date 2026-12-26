@@ -1,303 +1,89 @@
 # Rendering and deduplication
 
-`src/render.ts` turns internal state into a useful view. It does not show every `children` entry as stored. It first sorts, collapses duplicates, filters rows, and builds an aggregate summary.
+In OpenCode 2, **nothing is deduplicated**. The host exposes real child sessions directly via `context.data.session.family()` and `context.data.session.list()` (filtered by `parentID`), so there are no synthetic `subtask:*` or `tool:*` wrapper rows to merge. One child session in `context.data` produces at most one row. This file keeps `deduplication` in its filename only so existing links do not break.
 
-Core rule:
-
-> The UI shows human-readable work, not every technical detail stored as evidence.
-
-## From internal state to visible rows
+Version 2 splits rendering into pure formatting in `src/v2/format.ts` (using `src/text-width.ts`), theme resolution in `src/v2/theme.ts`, and Solid/OpenTUI layout in `src/v2/tui.tsx`.
 
 ```txt
-StatuslineState.children
+items()  [childrenOf() sorted by byPriority]
   ↓
-sort by priority
+maxCandidates(items, showCompleted, MAX_DONE_ROWS = 3)
   ↓
-collapseSubagentWorkItems()
-  ↓
-filter visibility
-  ↓
-renderStatusLine() / sidebar
+visible()  ──▶  <SidebarSubagents>  [src/v2/tui.tsx]
+                  ├─ line 1:   cursor + statusMarker + wrapLabel(labelFor, LABEL_WIDTH = 29, 2)[0]
+                  ├─ line 2?:  LABEL_INDENT + wrapLabel(...)[1]
+                  ├─ meta:     metaFor(item, now)            [    ↳ <clock> elapsed [<coins> tok]]
+                  └─ model?:   modelLineFor(item, catalog)   [    <name> [· <variant>]]
+                      └─ column width & truncation via src/text-width.ts
+                      └─ colors via resolveColor(context.theme, THEME_TOKENS)
 ```
 
-This is why three internal entries can represent one delegated task and become one visible row.
+## Ordering and visibility capping
 
-## Why deduplication is needed
+Before rows reach JSX, `src/v2/reconcile.ts` controls what appears and in what order:
 
-OpenCode can emit multiple representations of the same subagent:
+- **Priority (`byPriority`)**: active work comes first (`running` > `stale` > `error`), followed by terminal rows (`done` and `unknown`). Ties break by most recent `time.updated` descending.
+- **Completed cap (`maxCandidates`)**: when `prefs.showCompleted` is `false`, every `running`, `stale`, and `error` row stays visible while terminal rows (`done` and `unknown` combined) are capped at `MAX_DONE_ROWS` (`3`). Toggling completed history (`c` or `Subagents: Toggle completed history`) lifts the cap and renders all children in the session family.
+
+Capping only filters `visible()`. The sidebar header counters still reflect all `items()`.
+
+## Sidebar anatomy (`<SidebarSubagents>`)
+
+`<SidebarSubagents>` mounts into the `sidebar.content` slot and always renders, even with zero subagents, so the header and counters remain readable at a glance:
 
 ```txt
-tool:prt_task       task technical wrapper
-subtask:prt_sub     synthetic message part
-ses_child           real child session
+▼ Subagents ●
+● 1 run · ✓ 2 done · ✕ 0 err
+› [ ] Review auth changes (explore)
+    ↳  00:42  1,200 tok
+    Claude Opus · high
+  [✓] Run unit tests
+    ↳  01:10
+j/k · enter · c · h/l · esc
 ```
 
-For the user, this is usually one delegation. Showing all raw entries would create duplicate-looking rows.
+- **Header**: clickable row toggling `prefs.expanded`, showing `▼` (`SIDEBAR_ARROW_EXPANDED`) or `▶` (`SIDEBAR_ARROW_COLLAPSED`) before `Subagents`, plus `●` (`FOCUS_INDICATOR`) while focused.
+- **Counters**: `● <n> run · ✓ <n> done · ✕ <n> err`, with an extra `◐ <n> stale` line only when `stale > 0`.
+- **Rows** (shown only when `prefs.expanded` is `true`): up to 4 lines per child — primary label line (keyboard cursor `›` = `CURSOR_MARKER` or space, bracketed `statusMarker`, and line 1 of the label), optional wrapped line 2 indented by `LABEL_INDENT` (`"    "`, 4 spaces), meta line (`metaFor`), and optional model line (`modelLineFor`).
+- **Focus hint**: `j/k · enter · c · h/l · esc`, shown only when `focused()` is `true`.
 
-## Deduplication vs counting
+## Formatting rules and width math
 
-Deduplicating visible rows is not the same as counting executions.
+OpenCode 2's `sidebar.content` slot does not publish its width, so `src/v2/format.ts` budgets `SIDEBAR_ROW_WIDTH = 34` columns and `LABEL_WIDTH = SIDEBAR_ROW_WIDTH - 5` (`29` columns) so rows wrap deliberately instead of letting the renderer break mid-word.
 
-| Concept | Where it lives | Question it answers |
+| Piece | Source | Behavior |
 | --- | --- | --- |
-| Counting | `src/state.ts` | How many real executions happened? |
-| Visual deduplication | `src/render.ts` | How many rows should the user see? |
-| Internal state | `StatuslineState.children` | What evidence does the plugin know? |
+| Status marker | `statusMarker` | `[ ]` (`running`), `[~]` (`stale`), `[x]` (`error`), `[✓]` (`done`), `[-]` (`unknown`). |
+| Label | `labelFor`, `wrapLabel` | Uses `title`, appends ` (<agent>)` only if `agent` is non-empty, not `"code"`, and not already mentioned in `title` (case-insensitive). Empty title falls back to `agent` or `"subagent"`. Wraps at word boundaries up to 2 lines and hard-ellipsizes (`…`) line 2 to `LABEL_WIDTH`. |
+| Elapsed time | `elapsedFor`, `formatDuration` | `MM:SS` under 1 hour, `HH:MM:SS` at or above 1 hour; negative or missing input clamps to `00:00`. Ticks to `now` only while `deriveStatus` is `"running"`; otherwise freezes at `time.idle ?? time.updated ?? now` (V2 writes `created` and `updated` milliseconds apart, so `time.updated` alone would freeze finished rows at `00:00`). |
+| Tokens | `resolveTokensTotal`, `tokensFor`, `metaFor` | Sums `tokens.input + tokens.output` and omits the field when missing or `<= 0`. Formats `<n> tok` (`en-US` separators) under 1,000,000 and `<x.x>M tok` at or above 1,000,000. Prefixed with Nerd Font glyphs `CLOCK_ICON` (`\u{f017}`) and `TOKEN_ICON` (`\u{f51e}`). Context percentages are not rendered in V2. |
+| Model line | `modelLineFor` | Looks up `session.model` in `context.data.location.model.list(session.location)` matching `providerID` and either `id` or `modelID`, falling back to raw `model.id`. Appends ` · <variant>` when set, indents by `LABEL_INDENT`, and ellipsizes to `LABEL_WIDTH`. |
+| Column width | `src/text-width.ts` | `textColumns`, `takeColumns`, and `truncateToColumns` count wide CJK/emoji codepoints as 2 columns and combining marks, ZWJ, and control characters as 0, keeping wide text inside `SIDEBAR_ROW_WIDTH`. |
 
-Example:
+## Home footer (`<FooterSummary>`)
 
-```txt
-internal children: 3
-visible rows:      1
-totalExecuted:     1
-```
-
-That can be completely correct.
-
-## Priority ordering
-
-Before rendering, items are ordered so the most relevant entries appear first.
-
-General rules:
-
-- newer items first;
-- `running` and `error` matter more than old history;
-- ID tie-breakers keep ordering stable.
-
-Stable ordering prevents unnecessary UI jumping when timestamps match.
-
-## Work item collapse
-
-The main helper is `collapseSubagentWorkItems()`.
-
-It groups related representations of the same work.
-
-| Case | Expected result |
-| --- | --- |
-| `subtask:*` with `targetSessionID` to `ses_*` | Show one enriched row. |
-| `tool:*` associated with a `subtask:*` and real session | Hide the technical wrapper. |
-| Real session duplicated by a more descriptive synthetic row | Merge terminal/timing/token data. |
-| Generic wrapper without safe correlation | Do not collapse with an unrelated session. |
-
-## Data that can be merged
-
-When a relationship is safe, rendering can prefer or copy useful data from the real session into a synthetic row:
-
-- terminal `status` (`done` or `error`);
-- `endedAt`;
-- duration;
-- `targetSessionID`;
-- tokens/context;
-- color;
-- useful summary or title.
-
-This lets a row with a human title such as `Review current diff` show the real terminal status from `ses_child`.
-
-## Example: subtask + session
-
-Internal state:
-
-```ts
-children = {
-  "subtask:prt_1": {
-    id: "subtask:prt_1",
-    source: "subtask",
-    title: "Review current diff",
-    targetSessionID: "ses_child",
-    status: "running"
-  },
-  "ses_child": {
-    id: "ses_child",
-    source: "session",
-    targetSessionID: "ses_child",
-    status: "done",
-    endedAt: "..."
-  }
-}
-```
-
-Expected visible row:
+`<FooterSummary>` mounts into `home.footer.status` and scans `allSubagents()` across every session:
 
 ```txt
-Review current diff · done
+↳ 1 run · 2 done · 0 err
 ```
 
-The real session contributes terminal status, while the subtask keeps the better title.
+When `busyCount + doneCount + failedCount === 0`, it renders nothing. Its foreground color is `themeColor("error")` when `failedCount > 0`, and `themeColor("running")` otherwise.
 
-## Example: technical wrapper without target
+## Theme colors and interaction highlights
 
-Internal state:
+`src/v2/theme.ts` defines seven semantic roles in `THEME_TOKENS` (`header`, `muted`, `selected`, `running`, `done`, `error`, `stale`), each pointing to an `@opencode/theme` `ResolvedTheme` path with a hex fallback:
 
-```ts
-children = {
-  "tool:prt_task": {
-    id: "tool:prt_task",
-    source: "tool",
-    title: "task",
-    status: "running"
-  },
-  "ses_other": {
-    id: "ses_other",
-    source: "session",
-    status: "running"
-  }
-}
-```
+- `themeColor()` calls `resolveColor(state.context?.theme, ...)` on every render rather than caching at mount, so switching themes updates rows immediately.
+- OpenTUI `RGBA` objects are duck-typed via their `buffer` property (`ArrayBuffer.isView` or `Array.isArray`) instead of `instanceof RGBA`, because the host can load a separate `@opentui/core` copy.
+- Hovering a row (`hoveredID() === item.id`) or targeting it with the keyboard cursor (`isCursor()`) sets `isActive`, brightening its label, meta, and model lines to `header` color. Only the keyboard cursor displays the `›` marker in `selected` color.
 
-If there is no safe evidence that `tool:prt_task` corresponds to `ses_other`, rendering must not collapse them.
+## Legacy `./runtime` (OpenCode 1)
 
-## Visibility of `done` rows
+In the legacy `./runtime` export (`src/render.ts`), `collapseSubagentWorkItems()` deduplicated `tool:*`, `subtask:*`, and `ses_*` entries into one visible row, and `renderStatusLine()` emitted ANSI text for `status.txt` (controlled by `NO_COLOR=1` and `OPENCODE_SUBAGENT_STATUSLINE_COLOR=0`). None of `src/render.ts` is imported by `src/v2/`.
 
-The plugin does not keep all completions visible forever.
+## Next reading
 
-General behavior:
-
-- `running` remains visible;
-- `error` remains visible;
-- recent `done` remains visible for feedback;
-- old `done` can be hidden;
-- active work prioritizes rows related to that work.
-
-This keeps the sidebar useful instead of turning it into a long history.
-
-The sidebar can temporarily relax the `done` filters through completed history.
-When completed history is enabled, stale `done` rows and unrelated `done` rows
-hidden during active work become visible again after the normal collapse/dedupe
-step. Text statusline output and the home summary keep the default filtering.
-
-## Visibility vs pruning
-
-Hiding a row during render is not the same as deleting it from state.
-
-Two layers exist:
-
-1. **Visibility filtering** in `src/render.ts`.
-2. **State pruning** in `src/state.ts`, which keeps terminal rows for up to 3
-   days with a 1,500-row cap.
-
-Neither should reduce `totalExecuted`.
-
-Completed history only displays retained rows. It does not restore rows that
-state pruning already removed or past sessions that OpenCode APIs do not return.
-
-## Text rendering
-
-The project can also produce text statusline output.
-
-Conceptual example:
-
-```txt
-↳ 1 running · 1 done · 0 error · Σ 2 total · Review diff 00:42 · Tests 01:10
-```
-
-Text rendering includes:
-
-- running count;
-- visible done count;
-- error count;
-- total executed;
-- compact per-child details;
-- token/context details when available.
-
-## Duration, tokens, and color
-
-Durations are compact:
-
-| Duration | Format |
-| --- | --- |
-| Less than 1 hour | `MM:SS` |
-| 1 hour or more | `HH:MM:SS` |
-
-Token/context examples:
-
-```txt
-1,500 tokens · 12.3% used
-1.5k ctx 12%
-```
-
-ANSI color in text output can be disabled with:
-
-```sh
-NO_COLOR=1
-```
-
-or:
-
-```sh
-OPENCODE_SUBAGENT_STATUSLINE_COLOR=0
-```
-
-## Aggregate state
-
-Aggregate output may look like:
-
-```txt
-↳ 1 running · 0 done · 1 error · Σ 2 total
-```
-
-Important distinction:
-
-- `running`, `done`, and `error` describe visible or relevant rows;
-- `Σ total` comes from semantic counters;
-- the total may be larger than the current visible row count.
-
-## When fewer rows are correct
-
-| Case | Correct visible result |
-| --- | --- |
-| `tool:prt_task` + `ses_child` | One real session row. |
-| `subtask:prt_1` + `ses_child` | One enriched subtask row. |
-| Old `done` plus active work | Active work visible; old done hidden. |
-
-With completed history enabled in the sidebar, the old `done` row in the final
-case is visible again if it is still retained in state.
-
-## When not collapsing is correct
-
-| Case | Why not collapse |
-| --- | --- |
-| Wrapper without target and multiple sessions | Correlation is ambiguous. |
-| Output contains multiple session IDs | Choosing one would be a guess. |
-| Similar generic titles only | Title alone is not strong enough evidence. |
-
-## Relation to the sidebar
-
-The TUI sidebar consumes processed rows so it can show delegated work instead of raw technical signals.
-
-It also applies UX rules:
-
-- show current-session subagents only;
-- keep home summary and text/status-file rendering global;
-- support focus and navigation;
-- open a session only when `targetSessionID` is navigable;
-- preserve scroll and expanded/collapsed state.
-
-## Tests
-
-`src/render.test.ts` protects:
-
-- collapse between synthetic rows and real sessions;
-- not collapsing generic wrappers without correlation;
-- keeping recent `done` rows visible;
-- hiding unrelated history when active work exists;
-- stable ordering;
-- aggregate formatting and `NO_COLOR`.
-
-Related behavior also depends on `src/state.test.ts`, `src/events.test.ts`, and `src/reconcile.test.ts`.
-
-## Change checklist
-
-Before changing rendering or deduplication, check:
-
-- Am I hiding a row only with safe evidence?
-- Does the technical wrapper still avoid execution counting?
-- Is the visible title still useful for humans?
-- Is the real session still navigable through `targetSessionID`?
-- Are errors still visible?
-- Do recent `done` rows still provide feedback?
-- Is semantic total still independent of visible row count?
-- Did I add or update render tests for rule changes?
-
-## Summary
-
-Rendering turns technical evidence into a human view. It avoids visual duplicates, preserves useful information, hides technical noise, keeps errors and active work visible, and keeps the semantic total separate from the number of visible rows.
+- [TUI interface](./07-tui-interface.md)
+- [State model and counters](./05-state-model-and-counters.md)
+- [Development and testing](./09-development-and-testing.md)

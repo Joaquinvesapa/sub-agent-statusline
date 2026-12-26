@@ -1,6 +1,6 @@
 # English documentation
 
-This folder explains how `opencode-subagent-statusline` works: what problem it solves, how it integrates with OpenCode, how it processes subagent events, and how the project is maintained.
+This folder explains how `opencode-subagent-statusline` works: what problem it solves, how it integrates with OpenCode 2, how it reads child sessions from the host, and how the project is maintained.
 
 The documentation is written for two audiences:
 
@@ -29,9 +29,9 @@ If this is your first time in the repository, read in this order:
 | [01-overview.md](./01-overview.md)                                       | Understand what the plugin does and its main pieces.                                |
 | [02-installation-and-usage.md](./02-installation-and-usage.md)           | Install the plugin in OpenCode and use the sidebar.                                 |
 | [03-architecture.md](./03-architecture.md)                               | Understand the code modules and how they connect.                                   |
-| [04-event-flow.md](./04-event-flow.md)                                   | Follow the path from an OpenCode event to a visible row.                            |
-| [05-state-model-and-counters.md](./05-state-model-and-counters.md)       | Explain `StatuslineState`, `ChildSessionState`, sources, and `totalExecuted`.       |
-| [06-rendering-and-deduplication.md](./06-rendering-and-deduplication.md) | Explain row collapse, visibility, and the difference between internal state and UI. |
+| [04-event-flow.md](./04-event-flow.md)                                   | Follow how `context.data`, `data.listen`, and session sync feed the sidebar and footer. |
+| [05-state-model-and-counters.md](./05-state-model-and-counters.md)       | Explain `V2Session`, `deriveStatus`, live counters, and persisted preferences.          |
+| [06-rendering-and-deduplication.md](./06-rendering-and-deduplication.md) | Explain sidebar/footer layout, formatting, column width, theme colors, completed capping, and why V2 does not deduplicate. |
 | [07-tui-interface.md](./07-tui-interface.md)                             | Document the sidebar, footer, navigation, and commands.                             |
 | [08-advanced-configuration.md](./08-advanced-configuration.md)           | Environment variables, state files, debug logs, and paths.                          |
 | [09-development-and-testing.md](./09-development-and-testing.md)         | Commands, test strategy, coverage boundaries, and smoke tests.                      |

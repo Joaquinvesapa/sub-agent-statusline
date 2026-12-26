@@ -66,9 +66,9 @@
   },
   "devDependencies": {
     "@opencode-ai/plugin": "^1.15.11",
-    "@opencode/plugin": "^2.0.7",
-    "@opentui/core": "^0.5.10",
-    "@opentui/solid": "^0.5.10",
+    "@opencode/plugin": "^2.6.7",
+    "@opentui/core": "^0.9.19",
+    "@opentui/solid": "^0.9.19",
     "@types/node": "^22.19.19",
     "@vitest/coverage-v8": "^4.1.7",
     "esbuild-plugin-solid": "^0.6.0",
